@@ -267,22 +267,22 @@ describe('CI wiring', () => {
 describe('every installed copy and the pinned CLI (fixtures)', () => {
   const lockOf = (entries: Record<string, string>) =>
     JSON.stringify({ packages: Object.fromEntries(Object.entries(entries).map(([k, v]) => [k, { version: v }])) });
-  const CLI = 'node_modules/expo/node_modules/@expo/cli';
+  const CLI = 'node_modules/@expo/cli';
 
   function fixture(overrides: Record<string, string | null> = {}): string {
     const dir = mkdtempSync(join(tmpdir(), 'depsec-'));
     const files: Record<string, string | null> = {
       'node_modules/braces/package.json': '{"version":"3.0.3"}',
       'node_modules/micromatch/package.json': '{"version":"4.0.8"}',
-      'node_modules/node-forge/package.json': '{"version":"1.4.3"}',
+      'node_modules/node-forge/package.json': '{"version":"1.4.4"}',
       'node_modules/@expo/code-signing-certificates/package.json': '{"version":"0.0.6"}',
       'node_modules/@expo/metro/node_modules/metro-file-map/package.json': '{"version":"1"}',
       'node_modules/metro-file-map/package.json': '{"version":"1"}',
-      [`${CLI}/package.json`]: '{"version":"57.0.33"}',
+      [`${CLI}/package.json`]: '{"version":"57.0.35"}',
       'package-lock.json': lockOf({
         'node_modules/braces': '3.0.3',
         'node_modules/micromatch': '4.0.8',
-        'node_modules/node-forge': '1.4.3',
+        'node_modules/node-forge': '1.4.4',
         'node_modules/@expo/code-signing-certificates': '0.0.6',
       }),
       ...overrides,
@@ -353,7 +353,7 @@ describe('every installed copy and the pinned CLI (fixtures)', () => {
     assert.deepEqual(checkCliPin(fixture(copiedFiles)), []);
     assert.ok(checkCliPin(fixture()).some((p) => /codesigning\.js is unreadable/.test(p)));
     const changedVersion = fixture({ [`${CLI}/package.json`]: '{"version":"57.0.31"}' });
-    assert.ok(checkCliPin(changedVersion).some((p) => /@expo\/cli is 57\.0\.31, assessed 57\.0\.33/.test(p)));
+    assert.ok(checkCliPin(changedVersion).some((p) => /@expo\/cli is 57\.0\.31, assessed 57\.0\.35/.test(p)));
     const changedContent = fixture({
       [`${CLI}/build/src/utils/codesigning.js`]: readFileSync(join(root, CLI, 'build/src/utils/codesigning.js'), 'utf8') + '\n',
       [`${CLI}/build/src/run/ios/codeSigning/Security.js`]: readFileSync(join(root, CLI, 'build/src/run/ios/codeSigning/Security.js'), 'utf8'),

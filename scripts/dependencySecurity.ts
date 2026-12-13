@@ -148,7 +148,7 @@ function walk(dir: string, accept: (file: string) => boolean, out: string[] = []
 const ASSESSED_VERSIONS: Record<string, string> = {
   braces: '3.0.3',
   micromatch: '4.0.8',
-  'node-forge': '1.4.3',
+  'node-forge': '1.4.4',
   '@expo/code-signing-certificates': '0.0.6',
 };
 
@@ -160,13 +160,13 @@ const ASSESSED_DEPENDENTS: Record<string, string[]> = {
   ],
   'node-forge': [
     'node_modules/@expo/code-signing-certificates',
-    'node_modules/expo/node_modules/@expo/cli',
+    'node_modules/@expo/cli',
   ],
 };
 
 // The @expo/cli the code-dominance assessment was made against, pinned by version and by the
 // content digest of the two files that import node-forge / call the verification paths.
-export const ASSESSED_CLI_VERSION = '57.0.33';
+export const ASSESSED_CLI_VERSION = '57.0.35';
 export const ASSESSED_CLI_DIGESTS: Record<string, string> = {
   'build/src/utils/codesigning.js': '935fadac6f1dc56bc088acb04416d1fc83bd70505f368b87dd210d0aa4617de2',
   'build/src/run/ios/codeSigning/Security.js': 'af3f12dfb57ef87ae4cb3903af4398eeb034750c08d4fe523bc6a7d3062998b2',
@@ -293,7 +293,7 @@ export function checkCliPin(root: string, cli: string = CLI): string[] {
 const METRO_FILE_MAP_COPIES = [
   'node_modules/metro-file-map',
 ];
-const CLI = 'node_modules/expo/node_modules/@expo/cli';
+const CLI = 'node_modules/@expo/cli';
 
 /**
  * Re-checks the facts the reachability assessment in docs/DEPENDENCY_SECURITY.md
