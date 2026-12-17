@@ -19,7 +19,8 @@ import {
   type SuppressionJournal,
   scheduleAlarmNotificationsFailSafe,
 } from '../src/alarmOrchestrator';
-import type { StoredAlarm } from '../src/alarmStorage';
+import type { StoredAlarm, StoredAlarmDefinition } from '../src/alarmStorage';
+import { replaceStoredCycle } from '../src/alarmDefinitionMutations';
 import { createSuppressionJournal } from '../src/suppressionJournal';
 
 const activeAlarm: StoredAlarm = {
@@ -315,6 +316,8 @@ test('steps counted from the stored start can still cancel', async () => {
       stepCountFromMs: dueAtMs - 50 * minute,
     },
   });
+
+  dependencies.nowMs = () => dueAtMs - 20 * minute;
 
   const result = await processStepThresholdFailSafe(dependencies, {
     steps: 100,
@@ -957,4 +960,52 @@ test('recovery during a live cancellation waits and never erases or misreports i
   const outcome = await recovery;
   assert.deepEqual(outcome, { recovered: [], unresolved: [], saveFailed: [] });
   assert.deepEqual(await h.journal.load(), []);
+});
+
+test('recovery drops a confirmed intent if the cycle starts ringing before its save', async () => {
+  const { entries, journal } = createJournal();
+  await journal.record({ ...intentBase, stage: 'cancelled' });
+  const ringing = { ...activeAlarm, phase: 'ringing' as const };
+  let alarms: StoredAlarmDefinition[] = [{
+    id: ringing.alarmId,
+    enabled: true,
+    hour: 7,
+    minute: 0,
+    createdAtMs: ringing.armedAtMs,
+    repeat: { kind: 'daily', weekdays: [] },
+    cycles: [ringing],
+  }];
+  const outcome = await recoverSuppressionJournal(
+    {
+      ...recoveryDeps({ journal }),
+      saveAlarm: async (suppressed) => {
+        alarms = replaceStoredCycle(alarms, suppressed);
+      },
+    },
+    async () => activeAlarm,
+  );
+
+  assert.equal(alarms[0]?.cycles[0], ringing);
+  assert.deepEqual(outcome, { recovered: [], unresolved: [], saveFailed: [] });
+  assert.equal(entries.size, 0);
+});
+
+test('recovery clears unconfirmed intent when the deadline passes during queue inspection', async () => {
+  const { entries, journal } = createJournal();
+  await journal.record({ ...intentBase, stage: 'cancelling' });
+  let now = activeAlarm.dueAtMs - 1;
+  const outcome = await recoverSuppressionJournal(
+    {
+      ...recoveryDeps({ journal }),
+      nowMs: () => now,
+      listScheduledIds: async () => {
+        now = activeAlarm.dueAtMs;
+        return new Set();
+      },
+    },
+    async () => activeAlarm,
+  );
+
+  assert.deepEqual(outcome, { recovered: [], unresolved: [], saveFailed: [] });
+  assert.equal(entries.size, 0);
 });

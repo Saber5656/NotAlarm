@@ -66,6 +66,34 @@ export function updateMonitoringCycleStepCount(
   };
 }
 
+type CycleIdentity = Pick<
+  StoredAlarm,
+  'alarmId' | 'cycleId' | 'mainAlarmId' | 'checkInNotificationId' | 'armedAtMs' | 'dueAtMs'
+>;
+
+export function isSuppressibleOccurrence(
+  current: StoredAlarm | null,
+  expected: CycleIdentity,
+): boolean {
+  return (
+    !!current &&
+    (current.phase === 'armed' || current.phase === 'step_candidate') &&
+    current.alarmId === expected.alarmId &&
+    current.cycleId === expected.cycleId &&
+    current.mainAlarmId === expected.mainAlarmId &&
+    current.checkInNotificationId === expected.checkInNotificationId &&
+    current.armedAtMs === expected.armedAtMs &&
+    current.dueAtMs === expected.dueAtMs
+  );
+}
+
+export class StaleSuppressionSaveError extends AppError {
+  constructor() {
+    super('ALARM_NOT_FOUND');
+    this.name = 'StaleSuppressionSaveError';
+  }
+}
+
 /**
  * Replaces one stored cycle. Saving a suppressed cycle also stores its
  * confirmation time as the counting start of overlapping cycles in the same
@@ -85,6 +113,12 @@ export function replaceStoredCycle(
       if (candidate.cycleId !== cycle.cycleId) {
         return candidate;
       }
+      if (
+        cycle.phase === 'suppressed' &&
+        !isSuppressibleOccurrence(candidate, cycle)
+      ) {
+        throw new StaleSuppressionSaveError();
+      }
       found = true;
       return cycle;
     });
@@ -92,6 +126,7 @@ export function replaceStoredCycle(
   });
 
   if (!found) {
+    if (cycle.phase === 'suppressed') throw new StaleSuppressionSaveError();
     throw new AppError('ALARM_NOT_FOUND');
   }
   return cycle.phase === 'suppressed'

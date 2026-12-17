@@ -60,21 +60,33 @@ async function storedPhase(): Promise<string | undefined> {
   return (await storage.loadStoredAlarmByCycleId('c1'))?.phase;
 }
 
-test('a delivery racing a stop cannot overwrite the finished cycle, in either order', async () => {
-  for (const terminal of ['suppressed', 'dismissed'] as const) {
-    for (const deliveryFirst of [true, false]) {
-      seed();
-      const finish = () =>
-        storage.saveStoredAlarm({ ...armedCycle(), phase: terminal });
-      const deliver = () => storage.saveCycleRinging(identity, at(DUE_MS + 500));
+test('a racing delivery and suppression preserve whichever phase was stored first', async () => {
+  const suppress = () => storage.saveStoredAlarm({ ...armedCycle(), phase: 'suppressed' });
+  const deliver = () => storage.saveCycleRinging(identity, at(DUE_MS + 500));
 
-      if (deliveryFirst) {
-        await Promise.all([deliver(), finish()]);
-      } else {
-        await Promise.all([finish(), deliver()]);
-      }
-      assert.equal(await storedPhase(), terminal, `${terminal} deliveryFirst=${deliveryFirst}`);
+  seed();
+  const delivery = deliver();
+  await assert.rejects(suppress(), { name: 'StaleSuppressionSaveError' });
+  assert.equal((await delivery).status, 'ringing');
+  assert.equal(await storedPhase(), 'ringing');
+
+  seed();
+  const [, lateDelivery] = await Promise.all([suppress(), deliver()]);
+  assert.equal(lateDelivery.status, 'not_awaiting');
+  assert.equal(await storedPhase(), 'suppressed');
+});
+
+test('a delivery racing a dismissal cannot overwrite the dismissed cycle', async () => {
+  for (const deliveryFirst of [true, false]) {
+    seed();
+    const dismiss = () => storage.saveStoredAlarm({ ...armedCycle(), phase: 'dismissed' });
+    const deliver = () => storage.saveCycleRinging(identity, at(DUE_MS + 500));
+    if (deliveryFirst) {
+      await Promise.all([deliver(), dismiss()]);
+    } else {
+      await Promise.all([dismiss(), deliver()]);
     }
+    assert.equal(await storedPhase(), 'dismissed');
   }
 });
 

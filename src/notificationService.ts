@@ -27,6 +27,7 @@ import {
   resolveNotificationDelivery,
   type NotificationDeliveryState,
 } from './notificationDelivery';
+import { suppressionTimeRejection, type SuppressionWindow } from './alarmPolicy';
 import { AppError } from './errorCatalog';
 import { ensureNotificationPermission } from './notificationPermission';
 
@@ -291,6 +292,7 @@ export async function readScheduledNotificationQueue(): Promise<QueueInspection>
 
 export async function cancelScheduledNotification(
   notificationId: string | undefined,
+  suppressionWindow?: SuppressionWindow,
 ): Promise<boolean> {
   if (!notificationId || Platform.OS === 'web') {
     return false;
@@ -301,6 +303,10 @@ export async function cancelScheduledNotification(
     return false;
   }
 
+  // Keep this check after the queue read and immediately before native cancellation.
+  if (suppressionWindow && suppressionTimeRejection(suppressionWindow, Date.now())) {
+    return false;
+  }
   await Notifications.cancelScheduledNotificationAsync(notificationId);
   const scheduledAfter = await Notifications.getAllScheduledNotificationsAsync();
   return !scheduledAfter.some((request) => request.identifier === notificationId);

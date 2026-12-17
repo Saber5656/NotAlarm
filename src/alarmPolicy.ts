@@ -70,6 +70,27 @@ export type WakeEvidence =
   | { kind: "UNKNOWN" }
   | { kind: "ERROR"; reason: string };
 
+export interface SuppressionWindow {
+  readonly evidenceAtMs: number;
+  readonly dueAtMs: number;
+}
+
+export function suppressionTimeRejection(
+  window: SuppressionWindow,
+  nowMs: number,
+): SuppressionRejectionReason | undefined {
+  if (
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(window.dueAtMs) ||
+    !Number.isFinite(window.evidenceAtMs)
+  ) {
+    return "INVALID_PROCESSING_TIME";
+  }
+  if (nowMs >= window.dueAtMs) return "ALARM_DUE_OR_PAST";
+  if (nowMs < window.evidenceAtMs) return "CONFIRMATION_IN_FUTURE";
+  return undefined;
+}
+
 export type SuppressionRejectionReason =
   | "INVALID_ALARM_RECORD"
   | "INVALID_PROCESSING_TIME"
@@ -171,6 +192,9 @@ export function canSuppressAlarm(
     if (confirmation.observedAtMs >= record.dueAtMs) {
       return { canSuppress: false, reason: "STEP_AT_OR_AFTER_DUE" };
     }
+    if (confirmation.observedAtMs > nowMs) {
+      return { canSuppress: false, reason: "CONFIRMATION_IN_FUTURE" };
+    }
     if (!isCountedInsideStepWindow(record, confirmation)) {
       return { canSuppress: false, reason: "STEP_COUNT_OUTSIDE_WINDOW" };
     }
@@ -201,6 +225,9 @@ export function canSuppressAlarm(
     }
     if (confirmation.requestedAtMs >= record.dueAtMs) {
       return { canSuppress: false, reason: "ALARM_DUE_OR_PAST" };
+    }
+    if (confirmation.requestedAtMs > nowMs) {
+      return { canSuppress: false, reason: "CONFIRMATION_IN_FUTURE" };
     }
     return { canSuppress: true, reason: "USER_SKIPPED" };
   }

@@ -351,3 +351,17 @@ describe('markCycleRinging', () => {
     assert.equal(result.alarms[0]?.cycles[0]?.phase, 'missed');
   });
 });
+
+test('a stale suppression cannot replace a newer phase or occurrence identity', () => {
+  const suppressed = cycle('suppressed');
+  for (const current of [
+    cycle('ringing'),
+    cycle('dismissed'),
+    { ...cycle('armed'), mainAlarmId: 'replacement-main' },
+    { ...cycle('armed'), dueAtMs: suppressed.dueAtMs + 1 },
+    { ...cycle('armed'), armedAtMs: suppressed.armedAtMs + 1 },
+    { ...cycle('armed'), checkInNotificationId: 'replacement-check-in' },
+  ]) {
+    assert.throws(() => replaceStoredCycle([definition(current)], suppressed));
+  }
+});

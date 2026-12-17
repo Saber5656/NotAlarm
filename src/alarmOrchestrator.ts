@@ -5,8 +5,14 @@ import {
 import {
   canSuppressAlarm,
   finalizeSuppression,
+  suppressionTimeRejection,
+  type SuppressionWindow,
   type SuppressionDecision,
 } from './alarmPolicy';
+import {
+  isSuppressibleOccurrence,
+  StaleSuppressionSaveError,
+} from './alarmDefinitionMutations';
 import { describeErrorCode, type ErrorCode } from './errorCatalog';
 import type { StoredAlarm } from './alarmStorage';
 import { mergeWindowStepCount } from './stepWindow';
@@ -91,7 +97,7 @@ export interface AwakeResponseInput {
 export interface AwakeResponseDependencies {
   loadAlarm(): Promise<StoredAlarm | null>;
   saveAlarm(alarm: StoredAlarm): Promise<void>;
-  cancelScheduled(notificationId: string): Promise<boolean>;
+  cancelScheduled(notificationId: string, window: SuppressionWindow): Promise<boolean>;
   /** Fresh clock read, taken right before cancelling (after async loads). */
   nowMs?(): number;
   /** Durable intent record so a cancel-then-save failure can be recovered. */
@@ -164,11 +170,13 @@ async function cancelAndPersistSuppression(
   activeAlarm: StoredAlarm,
   decision: SuppressionDecision,
   suppressed: StoredAlarm,
+  evidenceAtMs: number,
 ): Promise<AwakeResponseResult> {
-  // The async load above may have been slow; never rely on the evidence time.
-  const nowMs = (dependencies.nowMs ?? Date.now)();
-  if (!Number.isFinite(nowMs) || nowMs >= activeAlarm.dueAtMs) {
-    return { status: 'alarm_remains', reason: 'ALARM_DUE_OR_PAST' };
+  const window: SuppressionWindow = { dueAtMs: activeAlarm.dueAtMs, evidenceAtMs };
+  const now = dependencies.nowMs ?? Date.now;
+  const reason = suppressionTimeRejection(window, now());
+  if (reason) {
+    return { status: 'alarm_remains', reason };
   }
 
   const journal = dependencies.journal;
@@ -197,17 +205,18 @@ async function cancelAndPersistSuppression(
 
     // The journal write awaited storage; look at the clock again so a slow
     // write can never cancel an alarm that has come due in the meantime.
-    const freshNowMs = (dependencies.nowMs ?? Date.now)();
-    if (!Number.isFinite(freshNowMs) || freshNowMs >= activeAlarm.dueAtMs) {
+    const reason = suppressionTimeRejection(window, now());
+    if (reason) {
       await journal.clear(activeAlarm.cycleId).catch(() => undefined);
-      return { status: 'alarm_remains', reason: 'ALARM_DUE_OR_PAST' };
+      return { status: 'alarm_remains', reason };
     }
   }
 
   let cancellationSucceeded: boolean;
   try {
     cancellationSucceeded = await dependencies.cancelScheduled(
-      activeAlarm.mainAlarmId,
+      intent.mainAlarmId,
+      window,
     );
   } catch (error) {
     // The intent stays recorded as 'cancelling': the outcome is unknown.
@@ -233,6 +242,10 @@ async function cancelAndPersistSuppression(
       await journal?.clear(activeAlarm.cycleId).catch(() => undefined);
       return { status: 'suppressed', alarm: suppressed };
     } catch (error) {
+      if (error instanceof StaleSuppressionSaveError) {
+        await journal?.clear(intent.cycleId).catch(() => undefined);
+        return { status: 'alarm_remains', reason: 'NO_ACTIVE_ALARM' };
+      }
       saveError = error;
     }
   }
@@ -258,21 +271,6 @@ export interface SuppressionRecoveryOutcome {
   unresolved: SuppressionIntent[];
   /** Confirmed cancellations that could not be saved yet. Kept for retry. */
   saveFailed: SuppressionIntent[];
-}
-
-function matchesIntent(
-  current: StoredAlarm | null,
-  intent: SuppressionIntent,
-): current is StoredAlarm {
-  return (
-    !!current &&
-    (current.phase === 'armed' || current.phase === 'step_candidate') &&
-    current.alarmId === intent.alarmId &&
-    current.mainAlarmId === intent.mainAlarmId &&
-    current.checkInNotificationId === intent.checkInNotificationId &&
-    current.dueAtMs === intent.dueAtMs &&
-    current.armedAtMs === intent.armedAtMs
-  );
 }
 
 /**
@@ -308,7 +306,7 @@ async function recoverUnderLock(
   for (const intent of await journal.load()) {
     try {
       const current = await loadByCycleId(intent.cycleId);
-      if (!matchesIntent(current, intent)) {
+      if (!isSuppressibleOccurrence(current, intent)) {
         // The cycle has moved on (suppressed, dismissed, replaced, gone).
         await journal.clear(intent.cycleId);
         continue;
@@ -317,7 +315,11 @@ async function recoverUnderLock(
       if (intent.stage === 'cancelled') {
         try {
           await dependencies.saveAlarm(intent.suppressed);
-        } catch {
+        } catch (error) {
+          if (error instanceof StaleSuppressionSaveError) {
+            await journal.clear(intent.cycleId);
+            continue;
+          }
           outcome.saveFailed.push(intent);
           continue;
         }
@@ -326,16 +328,20 @@ async function recoverUnderLock(
         continue;
       }
 
-      const nowMs = (dependencies.nowMs ?? Date.now)();
-      if (!Number.isFinite(nowMs) || nowMs >= intent.dueAtMs) {
+      const now = dependencies.nowMs ?? Date.now;
+      const isDue = () => {
+        const nowMs = now();
+        return !Number.isFinite(nowMs) || nowMs >= intent.dueAtMs;
+      };
+      if (isDue()) {
         // Due time passed: the ring path (or the OS) now decides.
         await journal.clear(intent.cycleId);
         continue;
       }
 
       const scheduled = await dependencies.listScheduledIds();
-      if (scheduled.has(intent.mainAlarmId)) {
-        // Still scheduled: the cancel never took effect.
+      if (isDue() || scheduled.has(intent.mainAlarmId)) {
+        // The deadline passed during inspection, or the main is still scheduled.
         await journal.clear(intent.cycleId);
         continue;
       }
@@ -421,6 +427,7 @@ async function awakeResponse(
     activeAlarm,
     decision,
     suppressed,
+    input.confirmedAtMs,
   );
 }
 
@@ -495,6 +502,7 @@ async function userSkip(
     activeAlarm,
     decision,
     suppressed,
+    nowMs,
   );
 }
 
@@ -554,5 +562,6 @@ async function stepThreshold(
     activeAlarm,
     decision,
     suppressed,
+    input.observedAtMs,
   );
 }
