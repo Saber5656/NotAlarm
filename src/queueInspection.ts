@@ -7,14 +7,13 @@ import {
 } from './alarmContracts';
 
 /**
- * iOS keeps at most 64 pending local notifications for the whole app (Expo Go
- * shares that budget with every project it hosts). Which ones the OS drops
- * beyond that is not specified, so the app never schedules into a full queue.
+ * Use one conservative budget for the entire pending notification queue,
+ * including other projects visible to the Expo Go host.
  */
 export const NOTIFICATION_QUEUE_CAPACITY = 64;
 
 /**
- * What expo-notifications 57.0.23 exposes about a pending trigger (read from
+ * What expo-notifications 57.0.26 exposes about a pending trigger (read from
  * its native serializers):
  *  - Android: { type: 'date', value: <epoch ms>, repeats: false }
  *  - iOS, scheduled by this app: a CALENDAR trigger with explicit UTC date

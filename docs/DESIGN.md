@@ -103,7 +103,7 @@ iOS は UTC の `CALENDAR`、Android は `DATE` の one-off trigger とする。
 
 ## 5. 通知予算
 
-iOS は保留 local notification を直近64件まで保持する。AlreadyUp は次の上限を固定する。
+アプリは他の保留通知も含めて64件を予約予算にする。通常の予約枠の内訳を以下に示す。
 
 ```text
 10 alarm definitions
@@ -116,7 +116,7 @@ iOS は保留 local notification を直近64件まで保持する。AlreadyUp �
 
 | 契機 | 条件 |
 |---|---|
-| 起動時の読み込み | 未完了の停止処理を回復できた場合。`prepareNotifications()` で必要なら権限を求める |
+| 起動時の読み込み | 未完了の解除・編集処理を回復し、照合で補充可能と判定した場合。`prepareNotifications()` で必要なら権限を求める |
 | `AppState` が `active` へ変化（読み込み完了後） | Web でない、別の補充が実行中でない、オンのアラームがある、`getPermissionsAsync()` が `granted`。権限 prompt は出さない（`prepareNotificationsIfGranted()`）。停止・オフの journal が残る definition は補充しない |
 | アプリ内の起床確認成功・100歩抑止・鳴動停止 | 対象 definition だけ補充する |
 | 追加・オン | 対象 definition の予約枠を作る |
@@ -135,26 +135,26 @@ iOS は保留 local notification を直近64件まで保持する。AlreadyUp �
 
 ## 6. 予約シーケンス
 
-各周期は次の順序で予約する。
+追加・オン・補充では、対象の全設定をまとめて次の順序で予約する。
 
-1. 入力時刻と repeat rule を検証する。
-2. 一意な `cycleId` を作成する。
-3. main alarm を OS に登録し、`mainAlarmId` を得る。
-4. 最大60秒前の check-in を登録する。
-5. definition と cycle を AsyncStorage v2 に保存する。
+1. 入力時刻と繰り返し条件を検証する。追加時は権限操作の後にも当初の期限と必要な余裕を確認する。
+2. 各候補日の現地時刻を独立して計算する。夏時間で補正された時刻を翌日に引き継がず、予約中の論理日付は重複させない。
+3. 期限の近い順に、空き枠を確認して一意の `cycleId` でメインを登録する。実機のキューが読めなければ新規予約を見送る。
+4. メインの登録後、残る枠に最大60秒前の確認通知を予約する。
+5. 端末のキューを再確認して、識別子・所有元・予定時刻を照合する。予約結果と周期を AsyncStorage v2 に保存する。
 
 main を必ず先に登録する。check-in の登録に失敗しても main を残し、警告を返す。main の登録に失敗した周期は「予約済み」と表示しない。
 
 ### 6.1 OS キューとの照合（ALR-003 / ALR-008、`src/scheduleReconciliation.ts`）
 
-保存した未来の周期と OS の保留通知を、起動時（`markDueCyclesRinging` の後、補充の前）と `active` 復帰時（補充の前）に照合する。保存済みであることは OS に予約されていることを意味しない。
+起動時と前面復帰時は未完了の解除・編集・抑止・スヌーズの回復を試みる。解除・編集が未解決の場合も期限を過ぎた周期を判定し、一覧と鳴動状態を先に反映する。その場合は照合・補充を見送り、次の前面復帰時に回復を再試行する。補充前に端末の予約を照合し、確認通知の修復はメインを補充した後の再照合に回す。保存済みであることは OS に予約されていることを意味しない。
 
 **決定した順序（決定的）**
 
 1. `suppressionJournal.exclusive`（進行中の停止・回復）→ `transactAlarmDefinitions`（ユーザーの cancel・補充と同じ保存キュー）の順にロックを取り、OS キューは保存キューの順番を得た後に読む。ユーザーの停止は照合の前か後に直列化され、照合が消された通知を作り直すことはない。
 2. 照合の対象外: オフの alarm、未完了の cancel journal または suppression journal が残る alarm、`suppressed` / `dismissed` / `ringing` の周期（再作成しない）、期限を過ぎた周期。
 3. OS キューを読めない場合は `unknown` とし、何も予約も取消もしない。権限がない場合も同様で、`prepareNotificationsIfGranted()`（prompt なし）が false のとき修復しない。いずれも行に「予約を確認できません」/「通知が端末に見つかりません」を表示し、「…まで予約済み」と表示しない。
-4. 別タイムゾーンで計画された周期は、**古い周期を 1 件ずつ**、容量確認（main + check-in の 2 件が空いているか）→ 新規予約 → checkpoint → OS キューを読み直して新しい ID が内容つきで存在することを確認 → 対応する古い周期の正確な ID を cancel → 古い周期を保存から削除、の順で置き換える。古い周期と新しい周期は明示的に対にし（`ReplacementPair`）、途中で止まった後の再実行は既に作った新しい周期を再利用して、2 つ目のコピーを作らない。確認できない（OS が成功を返しても保持していない、読み直せない）間は古い周期を残す。`suppressed` などが占める時刻は空けたままにする。「今日だけ」の元日付・壁時計が既に過去なら、元の予約を残す。新規予約に失敗した場合は古い周期を残す（鳴らないより別時刻に鳴るほうを選ぶ）。確認済みの置換が既にある古い周期は「置換済み」とし、cancel 後の保存に失敗しても main の再作成対象にしない（古い時刻の再作成を防ぐ）。古い周期の期限（`dueAtMs`）に達したら、非同期の修復中でも cancel も削除もせず鳴動経路に任せる。
+4. 別タイムゾーンで計画された周期は、**古い周期を 1 件ずつ**、容量確認（確認通知を後回しにする場合はメインの1件分、それ以外は2件分）→ 新規予約 → checkpoint → OS キューを読み直して新しい ID が内容つきで存在することを確認 → 対応する古い周期の正確な ID を cancel → 古い周期を保存から削除、の順で置き換える。古い周期と新しい周期は明示的に対にし（`ReplacementPair`）、途中で止まった後の再実行は既に作った新しい周期を再利用して、2 つ目のコピーを作らない。確認できない（OS が成功を返しても保持していない、読み直せない）間は古い周期を残す。`suppressed` などが占める時刻は空けたままにする。「今日だけ」の元日付・壁時計が既に過去なら、元の予約を残す。新規予約に失敗した場合は古い周期を残す（鳴らないより別時刻に鳴るほうを選ぶ）。確認済みの置換が既にある古い周期は「置換済み」とし、cancel 後の保存に失敗しても main の再作成対象にしない（古い時刻の再作成を防ぐ）。古い周期の期限（`dueAtMs`）に達したら、非同期の修復中でも cancel も削除もせず鳴動経路に任せる。
 5. main が OS に無い周期は、まず同じ周期の内容を持つ未追跡の通知（保存前にクラッシュして残ったもの）を採用し、無ければ空きを確認して同じ `cycleId` で main を再予約 → OS キューで内容を確認 → 旧 check-in（旧 main を指す）を正確な ID で cancel → checkpoint → 新 main を指す check-in を再予約（空きを確認）→ 確認 → checkpoint。空きが無く自分の旧 check-in があるときだけ、それを先に cancel して 1 件空ける。
 6. check-in だけ無い周期は、確認済みの main を残して check-in だけ再予約する（空きが無ければ `capacity_full`）。check-in の時刻を過ぎている場合は再作成しない。
 7. 各 checkpoint の保存に失敗したら、直前に予約した ID を cancel して元の例外を返す。cancel できなかった ID があれば `OrphanStore`（`src/orphanedNotifications.ts`）に永続し、`ScheduledNotificationRollbackError` を返す。次の照合の最初に、その ID が OS キューに自分の内容で残っていれば cancel し、消えている・別内容なら追跡を外す。
@@ -162,7 +162,7 @@ main を必ず先に登録する。check-in の登録に失敗しても main を
 9. **補充の可否は `assessReconciledState`（`src/reconcileGate.ts`）が決める**。補充は OS キューも orphan 一覧も読まないため、`freshness: 'fresh'`（保存済み状態を読めた）、OS キューを読めた（`queueVerified`）、中断していない、解除できていない ID が無い、未完了の停止が無い、のすべてを満たす `safeToRefill` のときだけ起動時・前面復帰の補充を行う。満たさないときは補充せず `getSkippedRefillAttempt` で「未補充」と記録し、警告 notice のまま次の起動・前面復帰で再試行する。`stale` の alarms は表示用で、補充には使わない。
 10. **orphan の解放は生きている ID に触れない**。`OrphanStore` にある ID でも、保存済みのどの周期の `mainAlarmId` / `checkInNotificationId` にも参照されていれば cancel せず追跡だけ外す。採用（未追跡の同一周期の通知を保存した）時と、旧 ID の cancel 完了時にも追跡から外す。
 
-**容量**: iOS のローカル通知は 64 件までで、Expo Go では他プロジェクトの通知も同じ枠を使う。OS が超過分のどれを捨てるかは仕様で定まっていないため、アプリは外部通知を含む保留件数（`QueueIndex.size`）に必要件数を足して 64 以下のときだけ予約する。足りなければ予約も cancel もせず、古い予約を残して `capacity_full`（「通知の上限に達しており、再予約できませんでした」）を表示する。
+**容量**: アプリの予約予算は 64 件で、Expo Go の他プロジェクトの通知も数える。OS が超過分のどれを捨てるかは仕様で定まっていないため、アプリは外部通知を含む保留件数（`QueueIndex.size`）に必要件数を足して 64 以下のときだけ予約する。足りなければ予約も cancel もせず、古い予約を残して `capacity_full`（「通知の上限に達しており、再予約できませんでした」）を表示する。
 
 **予約後の未確認 ID・重複・タイムゾーン置換（PR37 後追い指摘）**: (1) 予約は成功したが読み戻しで `present` にならない新 ID（main / check-in）は、先に orphan journal へ永続してから正確な ID で cancel し、cancel できた分だけ追跡を外す。cancel できなければ journal に残し、結果の `pendingOrphanIds` に載せる。journal にも書けず cancel もできない ID は `ScheduledNotificationRollbackError`（中断扱い）にする。(2) 採用で同じ周期の印付き通知が複数見つかったら、1 件だけ採用し残りは同じ手順で cancel / 追跡する（main・check-in 共通）。(3) 照合の冒頭の orphan 解放は、キューに無い（不在を確認）か自アプリのものと証明できない場合だけ追跡を外す。印付き、または journal に `exact`（kind / alarmId / cycleId / mainAlarmId）が残り内容が一致する旧形式（印なし）の通知は cancel し、読み戻して消えたことを確認できるまで追跡を残す。cancel が確認できない ID は `pendingOrphanIds` として `assessReconciledState`（`orphans_pending`）が補充を止め、`summarizeReconciliation` が `queue_orphans_pending` の danger notice を出す。`exact` は journal version 1 に加えた任意項目で、無い旧 journal・古いビルドの読み取りと互換（ID 一覧は従来どおり、壊れた項目は無視）。旧 ID の移行（旧 main / check-in の追跡）は `exact` も保存する。(4) タイムゾーン置換で新しい周期を作った直後に check-in も読み戻し、OS が落としていればその場で再予約する。確認できなければ `repaired` ではなく `check_in_missing` にする（旧周期は main が確認できた時点で従来どおり退役）。(5) 論理的な発生日（`src/occurrenceIdentity.ts`）: 周期を作る経路（`fillAlarmDefinitionSchedule` と照合の置換 `createReplacement`）は、作成時に `logicalDateKey`（`planningZone` での `YYYY-MM-DD`）と `planningZone` を `StoredAlarm` に任意項目として必ず保存する。新しい周期は常に自分の出自を持つので、planning zone の保存値が古い（A のまま）でも、B で作って抑止された周期は B の暦日でブロックされる。グローバルな `originZone`（保存済み planning zone）は、メタデータの無い旧版の周期の証拠としてだけ使う。メタデータは任意で、読み込み時に検証する（両方そろい、実在する日付・空でないゾーンのときだけ有効。片方だけ・不正な値は `dropUntrustedOccurrenceMetadata` で捨てて旧版扱いにし、ストア全体は壊さず、値の補完もしない）。置換では、停止済み（suppressed / dismissed / ringing 等）の周期を絶対時刻ではなく論理的な暦日で扱い、`dueAtMs > now` で絞らない: 西向きの移動では、旧ゾーンで既に過ぎた時刻が新ゾーンでは同じ暦日の未来の発生に当たりうるため、`dueAtMs` が now の 48 時間前（ゾーン差の最大 26 時間に余裕を足した範囲）より新しい停止済み周期を対象にし、その暦日の新しい発生をブロックする。メタデータの無い旧周期は、壁時計に合っていれば従来どおり絶対時刻で、合っていなければ `originZone` から暦日を求め、`originZone` が不明（旧版で未保存）なら推測せず新規作成を行わず `unverified` にする（fail-safe）。繰り返し規則・元の起床ウィンドウは変えない。**PR45 指摘の反映（論理日付ワークフロー）**: (a) 検証: `readOccurrenceIdentity` は `dueAtMs` も受け取り、ゾーンが実行環境で解決でき（未知のゾーン・範囲外の `utc-offset:` は不可）、かつ `logicalDateKey` がその `dueAtMs` のそのゾーンでの暦日と一致する場合だけ有効とする。`dateKeyInZone` は非有限・範囲外の時刻、不正なオフセット（有効範囲 UTC+14〜UTC-12 の分）、未知のゾーンで例外を出さず null を返す。不正なメタデータはストア読み込み（`loadAlarmDefinitions`）とジャーナル読み込み（`loadPendingAlarmEdits`）の両方で `withTrustedOccurrenceMetadata` により 2 項目だけ捨て、通知 ID・phase は保持する。(b) ゾーンの取得点: 編集 (`editAlarmDefinition`) は、先行する `journal.load()` / `hasUnsettledWork()` の await の後、`getUpcomingAlarmTimes` と同じ同期ステップで planning zone を取り、その計画の間は固定する（後続の登録 await でゾーンが変わっても同じ値）。置換 (`replan`) も、期待時刻の計算と同じ同期ステップで実時計のゾーンを一度だけ取り、その計画の全スロットの stamp と暦日比較に使う（置換ごとに解決し直さない）。呼び出し側が取得した `currentZone` が実時計と違えば（await の間に端末が移動した）、古いゾーンと新しい現地時刻を混ぜないよう何も作らず `unverified` にする。(c) 停止済みの暦日: replan と refill (`fillAlarmDefinitionSchedule`) は同じ純関数 `collectLogicalDateEvidence`（`src/occurrenceIdentity.ts`）で「すでに取られた暦日」を決める。refill は絶対時刻の占有だけでなく、その暦日のスロットを作らず、ブロックされた日を除いても 3 件の補充容量を保つ（先読み数にブロック数を足す）。today-only でブロックされた日しか残らなければ無効化する。メタデータの無い旧周期は、壁時計に合えば planning zone、合わなければ保存済み origin で暦日を確定し、**確定した時点でその周期へ `logicalDateKey` / `planningZone` を書き込む**（replan の checkpoint と refill の結果）。origin が不明・不正なら refill も何も作らず `originUnverified` を返し、App はそのアラームを不足として扱う。(d) 保持期間: 停止済み (suppressed / dismissed) の周期は、`dueAtMs` が過ぎても 48 時間（`LOGICAL_DATE_REACH_MS`、ゾーン差の最大 26 時間に余裕）は `normalizeCycles` で削除せず証拠として残す。それより古いものは、どのゾーンの暦日でも今後のスロットと一致しえないため削除する。以前の「過ぎたら即削除」は変更した（保存される周期は 1 アラームあたり最大で数件増える）。(e) origin の前進: 保存済み planning zone は `canAdvancePlanningZone`（`src/scheduleReconciliation.ts`）が許可したときだけ新しいゾーンへ進める。照合が実行され、キューが読め、除外されていない有効なアラームがすべて verified / repaired で（結果が空でも「全部処理済み」とは扱わない）、どのアラームにも「自分の識別を持たない停止済み証拠（48 時間内）」が残っておらず、除外アラーム（保留中の編集・抑止・取消）は識別の無い周期を一切持たない、という条件。実行中に端末のゾーンが変わっていた場合も進めない。進めないときは古い origin のまま次の照合で旧周期の暦日を確定する（周期ごとの origin は、確定時点の stamp として保存される）。制限: 識別の無い証拠が 48 時間以内に残る間は origin が進まず、`zoneChanged` の通知が続きうる。
 
