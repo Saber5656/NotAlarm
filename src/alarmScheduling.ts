@@ -441,10 +441,12 @@ function normalizeCycles(
   // A stopped occurrence is kept while its calendar date can still be the
   // date of a slot ahead (see LOGICAL_DATE_REACH_MS): the instant it had is
   // not what matters after a zone change. Older ones can no longer recur.
+  // Dismissed occurrences with pending cleanup also supply IDs for recovery.
   return cycles
     .filter(
       (cycle) =>
         (cycle.phase !== 'suppressed' && cycle.phase !== 'dismissed') ||
+        (cycle.phase === 'dismissed' && cycle.snooze?.pending !== undefined) ||
         cycle.dueAtMs > nowMs - LOGICAL_DATE_REACH_MS,
     )
     .map((cycle) => classifyDueCycle(cycle, nowMs, 'resume'));

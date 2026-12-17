@@ -18,8 +18,8 @@ export interface SnoozeRecord {
   /** When that snooze is delivered. */
   dueAtMs?: number;
   /**
-   * An attempt in progress: the ID is written before anything is scheduled so
-   * a crash cannot leave a notification nobody remembers.
+   * An attempt in progress or IDs awaiting cleanup. These are written before
+   * scheduling an attempt or accepting a replacement delivery.
    */
   pending?: PendingSnooze;
 }
@@ -298,6 +298,15 @@ export interface SnoozeService {
   forgetUnsettled(): void;
 }
 
+function pendingCleanupIds(cycle: StoredAlarm): string[] {
+  const pending = cycle.snooze?.pending;
+  // Older recovery records could include the accepted ID alongside a stray.
+  return pending
+    ? [...new Set([pending.requestedId, ...(pending.strayIds ?? [])])]
+        .filter((id) => id !== cycle.snooze?.notificationId)
+    : [];
+}
+
 function withoutPending(cycle: StoredAlarm): StoredAlarm {
   const { pending: _pending, ...rest } = cycle.snooze ?? { count: 0 };
   const hasState =
@@ -355,32 +364,32 @@ export function createSnoozeService({
     return operation;
   }
 
-  /**
-   * Cancels one scheduled notification and proves it is gone. A cancel that
-   * resolves is not enough: the queue is read again and must no longer hold it.
-   */
-  async function cancelConfirmed(id: string): Promise<boolean> {
-    try {
-      await gateway.cancelScheduled(id);
-    } catch {
-      return false;
+  /** Verifies all cleanup IDs against one queue read after the last cancel. */
+  async function confirmCleanup(
+    ids: readonly string[],
+    initialQueue?: ReadonlySet<string>,
+  ): Promise<{ left: string[]; queue?: ReadonlySet<string> }> {
+    const failed = new Set<string>();
+    for (const id of ids) {
+      if (initialQueue && !initialQueue.has(id)) {
+        continue;
+      }
+      try {
+        await gateway.cancelScheduled(id);
+      } catch {
+        failed.add(id);
+      }
     }
     try {
-      return !(await gateway.listScheduledIds()).has(id);
+      const queue = await gateway.listScheduledIds();
+      return { left: ids.filter((id) => failed.has(id) || queue.has(id)), queue };
     } catch {
-      return false;
+      return { left: [...ids] };
     }
   }
 
-  /** Cancels every id; returns the ones that are not confirmed gone. */
   async function cancelAllConfirmed(ids: readonly string[]): Promise<string[]> {
-    const left: string[] = [];
-    for (const id of ids) {
-      if (!(await cancelConfirmed(id))) {
-        left.push(id);
-      }
-    }
-    return left;
+    return ids.length === 0 ? [] : (await confirmCleanup(ids)).left;
   }
 
   /** Writes `cycle`; false when the write was refused. */
@@ -538,26 +547,21 @@ export function createSnoozeService({
       });
     }
 
-    let scheduledIds: Set<string>;
+    let scheduledIds: ReadonlySet<string>;
     try {
-      scheduledIds = new Set(await gateway.listScheduledIds());
+      scheduledIds = await gateway.listScheduledIds();
     } catch {
       return reject('LIST_FAILED');
     }
 
-    // Every ID a previous attempt recorded must be settled before pending is
-    // replaced, or the replaced record would forget a notification.
-    const pendingRecord = cycle.snooze?.pending;
-    for (const id of pendingRecord
-      ? [pendingRecord.requestedId, ...(pendingRecord.strayIds ?? [])]
-      : []) {
-      if (!scheduledIds.has(id)) {
-        continue;
-      }
-      if (!(await cancelConfirmed(id))) {
+    // Verify old pending IDs before replacing their record, including IDs
+    // absent from the first read that may become visible during cleanup.
+    if (cycle.snooze?.pending) {
+      const cleanup = await confirmCleanup(pendingCleanupIds(cycle), scheduledIds);
+      if (!cleanup.queue || cleanup.left.length > 0) {
         return reject('SCHEDULE_FAILED', { cleanup: 'unconfirmed' });
       }
-      scheduledIds.delete(id);
+      scheduledIds = cleanup.queue;
     }
     if (scheduledIds.size + 1 > capacity) {
       return reject('CAPACITY_FULL');
@@ -626,15 +630,27 @@ export function createSnoozeService({
       );
     }
 
+    // The main and prior snooze can still be queued when the foreground
+    // marks the cycle ringing. Store them with the accepted replacement
+    // before cancellation, so recovery knows them even after a restart.
+    const earlier = [
+      ...new Set(
+        [cycle.mainAlarmId, cycle.snooze?.notificationId].filter(
+          (id): id is string => !!id && id !== requestedId,
+        ),
+      ),
+    ];
     const snoozed: StoredAlarm = {
       ...base,
       phase: 'snoozed',
       snooze: { count: used + 1, notificationId: requestedId, dueAtMs },
     };
+    const writeAhead = earlier.length > 0
+      ? withTracked(snoozed, earlier, dueAtMs)
+      : snoozed;
     let saved = false;
     for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
-      saved = await tryWrite(store, snoozed);
-      // Retried once; then the attempt is undone below.
+      saved = await tryWrite(store, writeAhead);
     }
     if (!saved) {
       return reject(
@@ -643,32 +659,15 @@ export function createSnoozeService({
       );
     }
 
-    // The tick may have marked this occurrence ringing before its main (or
-    // the previous snooze) was delivered, so either can still be pending and
-    // would sound right after the new snooze. Cancel and confirm them now that
-    // the replacement is verified and stored; dismissing only covers banners.
-    const earlier = [
-      ...new Set(
-        [cycle.mainAlarmId, cycle.snooze?.notificationId].filter(
-          (id): id is string => !!id && id !== requestedId,
-        ),
-      ),
-    ];
     const notCancelled = await cancelAllConfirmed(earlier);
     for (const id of earlier) {
       await gateway.dismissDelivered(id).catch(() => undefined);
     }
-    if (notCancelled.length === 0) {
-      return { status: 'snoozed', cycle: snoozed, dueAtMs };
+    if (notCancelled.length > 0) {
+      return { status: 'snoozed', cycle: writeAhead, dueAtMs, cleanup: 'unconfirmed' };
     }
-    const tracked = await track(store, snoozed, notCancelled, dueAtMs);
-    return {
-      status: 'snoozed',
-      cycle: tracked.record,
-      dueAtMs,
-      cleanup: 'unconfirmed',
-      ...(tracked.tracking ? { tracking: tracked.tracking } : {}),
-    };
+    const cleaned = earlier.length === 0 || await tryWrite(store, snoozed);
+    return { status: 'snoozed', cycle: cleaned ? snoozed : writeAhead, dueAtMs };
   }
 
   async function performStop(
@@ -807,16 +806,20 @@ export function createSnoozeService({
     const queue = new Set(scheduledIds);
     let queueReadable = true;
 
-    // After any uncertain schedule or cancel the private copy may be stale;
-    // it is trusted again only after a fresh read.
-    async function refreshQueue(): Promise<void> {
-      try {
-        const fresh = await gateway.listScheduledIds();
+    function updateQueue(fresh?: ReadonlySet<string>): void {
+      queueReadable = fresh !== undefined;
+      if (fresh) {
         queue.clear();
         fresh.forEach((id) => queue.add(id));
-        queueReadable = true;
+      }
+    }
+
+    // After an uncertain schedule the private copy may be stale.
+    async function refreshQueue(): Promise<void> {
+      try {
+        updateQueue(await gateway.listScheduledIds());
       } catch {
-        queueReadable = false;
+        updateQueue();
       }
     }
 
@@ -834,30 +837,29 @@ export function createSnoozeService({
       }
       const pending = cycle.snooze?.pending;
       if (pending) {
-        const left: string[] = [];
-        for (const id of [pending.requestedId, ...(pending.strayIds ?? [])]) {
-          if (queue.has(id) && !(await cancelConfirmed(id))) {
-            left.push(id);
+        const cleanup = await confirmCleanup(
+          pendingCleanupIds(cycle),
+          queueReadable ? queue : undefined,
+        );
+        updateQueue(cleanup.queue);
+        if (!queueReadable) {
+          markUnresolved(cycle.cycleId);
+          continue;
+        }
+        if (cleanup.left.length > 0) {
+          markUnresolved(cycle.cycleId);
+        } else {
+          // A stopped cycle keeps no snooze state once its leftovers are gone.
+          const { snooze: _kept, ...withoutSnooze } = cycle;
+          const cleaned =
+            cycle.phase === 'dismissed' ? withoutSnooze : withoutPending(cycle);
+          if (await tryWrite(store, cleaned)) {
+            outcome.cleaned.push(cycle.cycleId);
+            cycle = cleaned;
+          } else {
+            markUnresolved(cycle.cycleId);
           }
         }
-        // Whatever happened, the private copy may be stale now.
-        await refreshQueue();
-        if (left.length > 0) {
-          markUnresolved(cycle.cycleId);
-          continue;
-        }
-        // A stopped cycle keeps no snooze state once its leftovers are gone.
-        const { snooze: _kept, ...withoutSnooze } = cycle;
-        const cleaned =
-          cycle.phase === 'dismissed' ? withoutSnooze : withoutPending(cycle);
-        if (!(await tryWrite(store, cleaned))) {
-          markUnresolved(cycle.cycleId);
-          continue;
-        }
-        outcome.cleaned.push(cycle.cycleId);
-        // The cleaned cycle is judged again below, in this same pass: its
-        // accepted snooze may still be missing from the queue.
-        cycle = cleaned;
       }
 
       const snooze = cycle.snooze;
@@ -889,13 +891,13 @@ export function createSnoozeService({
           continue;
         }
         if (returnedId !== requestedId) {
-          if (!(await cancelConfirmed(returnedId))) {
+          if ((await cancelAllConfirmed([returnedId])).length > 0) {
             // Keep the unknown ID tracked so a later recovery cancels it; when
             // no write works it is held in memory instead of being forgotten.
             const tracked = await track(
               store,
               cycle,
-              [requestedId, returnedId],
+              [returnedId],
               snooze.dueAtMs,
               [returnedId],
             );

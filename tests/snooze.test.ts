@@ -51,6 +51,7 @@ interface Harness {
     schedule?: boolean;
     cancel?: boolean;
     list?: boolean;
+    beforeList?: (call: number) => void;
     saveWhen?: (cycle: StoredAlarm, call: number) => boolean;
     scheduleRegistersAnyway?: boolean;
     scheduleDropsNotification?: boolean;
@@ -77,6 +78,7 @@ function harness(
   const fail: Harness['fail'] = {};
   const clock = { now: NOW };
   let saveCalls = 0;
+  let listCalls = 0;
   let idCounter = 0;
 
   const foreignIds = Array.from(
@@ -86,6 +88,7 @@ function harness(
 
   const gateway: SnoozeGateway = {
     async listScheduledIds() {
+      fail.beforeList?.(++listCalls);
       if (fail.list) {
         throw new Error('list failed');
       }
@@ -198,12 +201,13 @@ describe('snooze acceptance', () => {
   test('records the requested id durably before the notification is scheduled', async () => {
     const h = harness(ringing());
     await h.service.snooze('cycle-1');
-    assert.deepEqual(h.log.slice(0, 5), [
+    assert.deepEqual(h.log, [
       'save:ringing+pending',
       'schedule:snooze-id-1',
-      'save:snoozed',
+      'save:snoozed+pending',
       'cancel:main-1',
       'dismiss:main-1',
+      'save:snoozed',
     ]);
     assert.equal(h.saved[0].snooze?.pending?.requestedId, 'snooze-id-1');
   });
@@ -926,6 +930,44 @@ function waitingWithPending(): StoredAlarm {
 }
 
 describe('late finding 1: recovery re-arms a snooze right after cleaning its pending ids', () => {
+  test('rearms a missing accepted snooze while a superseded main still needs cleanup', async () => {
+    const original = harness(ringing(), { scheduledIds: ['main-1'] });
+    original.fail.cancelIds = ['main-1'];
+    await original.service.snooze('cycle-1');
+    const checkpoint = original.current();
+    assert.ok(getSnoozeIds(checkpoint).includes('main-1'));
+
+    const restarted = harness(checkpoint, { scheduledIds: ['main-1'] });
+    restarted.fail.cancelIds = ['main-1'];
+    const outcome = await restarted.service.recover([lateDef(checkpoint)]);
+    assert.deepEqual(outcome.cleaned, []);
+    assert.deepEqual(outcome.unresolved, ['cycle-1']);
+    assert.deepEqual(outcome.rearmed, ['cycle-1']);
+    assert.deepEqual(outcome.rearmFailed, []);
+    assert.deepEqual(restarted.current(), checkpoint);
+    assert.deepEqual([...restarted.scheduled], ['main-1', 'snooze-id-1']);
+
+    restarted.fail.cancelIds = [];
+    const retry = await restarted.service.recover([lateDef(restarted.current())]);
+    assert.deepEqual(retry.cleaned, ['cycle-1']);
+    assert.deepEqual(retry.unresolved, []);
+    assert.deepEqual([...restarted.scheduled], ['snooze-id-1']);
+    assert.equal(restarted.current().snooze?.pending, undefined);
+  });
+
+  test('rearms from a readable queue when saving confirmed cleanup fails', async () => {
+    const cycle = waitingWithPending();
+    const h = harness(cycle, { scheduledIds: ['half', 'stray'] });
+    h.fail.saveWhen = () => true;
+
+    const outcome = await h.service.recover([lateDef(cycle)]);
+    assert.deepEqual(outcome.unresolved, ['cycle-1']);
+    assert.deepEqual(outcome.cleaned, []);
+    assert.deepEqual(outcome.rearmed, ['cycle-1']);
+    assert.deepEqual(h.current(), cycle);
+    assert.deepEqual([...h.scheduled], ['snooze-keep']);
+  });
+
   test('cleans the stray ids and re-arms the accepted id in the same pass', async () => {
     const cycle = waitingWithPending();
     const h = harness(cycle, { scheduledIds: ['half', 'stray'] });
@@ -1163,8 +1205,8 @@ describe('late finding 5: earlier pending deliveries are cancelled, not only dis
     assert.equal(result.status, 'snoozed');
     assert.equal(h.scheduled.has('main-1'), false);
     assert.equal(h.scheduled.has('snooze-id-1'), true);
-    const savedSnoozed = h.log.indexOf('save:snoozed');
-    assert.ok(h.log.indexOf('cancel:main-1') > savedSnoozed, h.log.join(','));
+    const savedSnoozed = h.log.indexOf('save:snoozed+pending');
+    assert.ok(savedSnoozed >= 0 && h.log.indexOf('cancel:main-1') > savedSnoozed, h.log.join(','));
     assert.equal((result as { cleanup?: string }).cleanup, undefined);
   });
 
@@ -1215,15 +1257,29 @@ describe('late finding 5: earlier pending deliveries are cancelled, not only dis
     assert.equal(h.current().snooze?.pending, undefined);
   });
 
-  test('when the tracking write fails too the earlier id is held in memory and reported', async () => {
+  test('refused acceptance checkpoints keep the original and retain an uncertain rollback', async () => {
     const h = harness(ringing(), { scheduledIds: ['main-1'] });
-    h.fail.cancelIds = ['main-1'];
-    h.fail.saveWhen = (cycle) => cycle.phase === 'snoozed' && !!cycle.snooze?.pending;
-    const result = await h.service.snooze('cycle-1');
-    assert.equal(result.status, 'snoozed');
-    assert.equal((result as { cleanup?: string }).cleanup, 'unconfirmed');
-    assert.equal((result as { tracking?: string }).tracking, 'memory_only');
-    assert.deepEqual(h.service.unsettledIds(), ['main-1']);
+    const refused: StoredAlarm[] = [];
+    h.fail.saveWhen = (cycle) => {
+      if (cycle.phase !== 'snoozed') return false;
+      refused.push(cycle);
+      return true;
+    };
+    h.fail.afterCancel = () => { h.fail.list = true; };
+
+    assert.deepEqual(await h.service.snooze('cycle-1'), {
+      status: 'rejected', reason: 'PERSIST_FAILED', cleanup: 'unconfirmed',
+    });
+    assert.ok(refused.length > 1);
+    assert.ok(refused.every((cycle) => getSnoozeIds(cycle).includes('main-1')));
+    assert.deepEqual(h.cancelled, ['snooze-id-1']);
+    assert.deepEqual([...h.scheduled], ['main-1']);
+    assert.equal(h.current().phase, 'ringing');
+    assert.equal(h.current().snooze?.pending?.requestedId, 'snooze-id-1');
+
+    const restarted = harness(h.current(), { scheduledIds: [...h.scheduled] });
+    assert.deepEqual((await restarted.service.recover([lateDef(h.current())])).cleaned, ['cycle-1']);
+    assert.deepEqual([...restarted.scheduled], ['main-1']);
   });
 });
 
@@ -1255,5 +1311,84 @@ describe('stop before the main OS delivery catches up with the foreground tick',
     await h.service.recover([lateDef(h.current())]);
     assert.equal(h.scheduled.has('main-1'), false);
     assert.equal(h.current().phase, 'dismissed');
+  });
+});
+
+
+describe('snooze cleanup checkpoints', () => {
+  test('restart after the accepted checkpoint still knows the main and prior snooze IDs', async () => {
+    const h = harness(ringing({
+      snooze: { count: 1, notificationId: 'prior', dueAtMs: NOW },
+    }), { scheduledIds: ['main-1', 'prior'] });
+    assert.equal((await h.service.snooze('cycle-1')).status, 'snoozed');
+
+    const checkpoint = h.saved.find((cycle) => cycle.phase === 'snoozed')!;
+    const restarted = harness(checkpoint, {
+      scheduledIds: ['main-1', 'prior', 'snooze-id-1'],
+    });
+    assert.deepEqual((await restarted.service.recover([lateDef(checkpoint)])).cleaned, ['cycle-1']);
+    assert.deepEqual([...restarted.scheduled], ['snooze-id-1']);
+  });
+
+  test('recovery retains an initially invisible pending ID that appears on the second read', async () => {
+    const cycle = waitingWithPending();
+    const h = harness(cycle, { scheduledIds: ['snooze-keep'] });
+    h.fail.beforeList = (call) => {
+      if (call === 2) h.scheduled.add('half');
+    };
+    const first = await h.service.recover([lateDef(cycle)]);
+    assert.deepEqual(first.unresolved, ['cycle-1']);
+    assert.deepEqual(first.cleaned, []);
+    assert.ok(getSnoozeIds(h.current()).includes('half'));
+
+    const restarted = harness(h.current(), { scheduledIds: [...h.scheduled] });
+    const retry = await restarted.service.recover([lateDef(h.current())]);
+    assert.deepEqual(retry.cleaned, ['cycle-1']);
+    assert.deepEqual([...restarted.scheduled], ['snooze-keep']);
+  });
+
+  test('an unreadable cleanup read retains pending across recovery retries', async () => {
+    const cycle = waitingWithPending();
+    const h = harness(cycle, { scheduledIds: ['snooze-keep'] });
+    h.fail.beforeList = (call) => {
+      h.fail.list = call === 2 || call === 4;
+    };
+    for (let retry = 0; retry < 2; retry += 1) {
+      const outcome = await h.service.recover([lateDef(h.current())]);
+      assert.deepEqual(outcome.unresolved, ['cycle-1']);
+      assert.deepEqual(outcome.cleaned, []);
+      assert.deepEqual(h.current(), cycle);
+    }
+    assert.deepEqual((await h.service.recover([lateDef(h.current())])).cleaned, ['cycle-1']);
+  });
+
+  test('a re-snooze preserves the pending record if an ID appears during cleanup', async () => {
+    const cycle = { ...waitingWithPending(), phase: 'ringing' as const };
+    const h = harness(cycle);
+    h.fail.beforeList = (call) => {
+      if (call === 2) h.scheduled.add('half');
+    };
+    assert.deepEqual(await h.service.snooze('cycle-1'), {
+      status: 'rejected', reason: 'SCHEDULE_FAILED', cleanup: 'unconfirmed',
+    });
+    assert.deepEqual(h.current(), cycle);
+    assert.deepEqual(h.scheduleCalls, []);
+    assert.equal((await h.service.snooze('cycle-1')).status, 'snoozed');
+    assert.equal(h.scheduled.has('half'), false);
+  });
+
+  test('stop retains pending if an ID reappears while other IDs are being cleaned', async () => {
+    const cycle = waitingWithPending();
+    const h = harness(cycle, { scheduledIds: ['main-1', 'snooze-keep', 'half', 'stray'] });
+    h.fail.afterCancel = () => {
+      if (h.cancelled.at(-1) === 'stray') h.scheduled.add('main-1');
+    };
+    const result = await h.service.stop('cycle-1');
+    assert.equal(result.status, 'stopped');
+    assert.equal('cleanup' in result && result.cleanup, 'unconfirmed');
+    assert.equal(h.current().phase, 'dismissed');
+    assert.ok(getSnoozeIds(h.current()).includes('main-1'));
+    assert.deepEqual((await h.service.recover([lateDef(h.current())])).cleaned, ['cycle-1']);
+    assert.equal(h.scheduled.size, 0);
   });
 });

@@ -282,6 +282,53 @@ test('a completed occurrence stays as day evidence until its day cannot recur, a
   assert.equal(pruned.definition.cycles.length, 3);
 });
 
+test('refill retains an old dismissed cycle until its pending cleanup clears', async () => {
+  const createdAt = new Date(2026, 7, 20, 6).getTime();
+  const now = new Date(2026, 7, 23, 8).getTime();
+  const gateway: AlarmSchedulingGateway = {
+    scheduleMain: async ({ cycleId }) => `main-${cycleId}`,
+    scheduleCheckIn: async ({ cycleId }) => `check-${cycleId}`,
+  };
+  let sequence = 0;
+  const makeCycleId = () => `cycle-${++sequence}`;
+  const initial = await fillAlarmDefinitionSchedule({
+    id: 'alarm-daily',
+    hour: 7,
+    minute: 0,
+    repeat: makeAlarmRepeat('daily', createdAt),
+    enabled: true,
+    createdAtMs: createdAt,
+    cycles: [],
+  }, createdAt, gateway, makeCycleId);
+  const [first, second] = initial.definition.cycles;
+  const dismissed = {
+    ...first,
+    phase: 'dismissed' as const,
+    snooze: {
+      count: 0,
+      pending: { requestedId: 'pending-snooze', dueAtMs: first.dueAtMs + 300_000 },
+    },
+  };
+  const refilled = await fillAlarmDefinitionSchedule({
+    ...initial.definition,
+    cycles: [dismissed, { ...second, phase: 'dismissed' }],
+  }, now, gateway, makeCycleId);
+  assert.deepEqual(refilled.definition.cycles.filter((cycle) => cycle.phase === 'dismissed'), [
+    dismissed,
+  ]);
+  assert.equal(refilled.scheduledCycles.length, 3);
+
+  const { snooze: _pending, ...cleaned } = dismissed;
+  const nextRefill = await fillAlarmDefinitionSchedule({
+    ...refilled.definition,
+    cycles: refilled.definition.cycles.map((cycle) =>
+      cycle.cycleId === cleaned.cycleId ? cleaned : cycle,
+    ),
+  }, now, gateway, makeCycleId);
+  assert.equal(nextRefill.definition.cycles.some((cycle) => cycle.phase === 'dismissed'), false);
+  assert.equal(nextRefill.scheduledCycles.length, 0);
+});
+
 test('suppression before due refills three still-active future occurrences', async () => {
   const now = new Date(2026, 7, 20, 6, 0, 0).getTime();
   const gateway: AlarmSchedulingGateway = {
