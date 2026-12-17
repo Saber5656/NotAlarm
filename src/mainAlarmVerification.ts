@@ -202,6 +202,7 @@ export function withMainVerification(
 
   return {
     ...gateway,
+    pendingCount: async () => (await listScheduledIds()).size,
     async scheduleMain(input) {
       if (await hasUnresolved()) {
         throw new AppError('MAIN_RECONCILE_PENDING');

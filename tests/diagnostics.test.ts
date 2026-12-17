@@ -142,8 +142,10 @@ test('a main alarm the OS does not list is MAIN_UNVERIFIED and is not recorded',
   assert.equal(getAlarmScheduleIssueSeverity(result.issues), 'danger');
 });
 
-test('an unreadable schedule list is also MAIN_UNVERIFIED, never a success', async () => {
+test('a list unreadable after registration is MAIN_UNVERIFIED, never a success', async () => {
+  let reads = 0;
   const gateway = withMainVerification(gatewayWith({}), async () => {
+    if (++reads === 1) return new Set<string>();
     throw new Error(SECRET);
   });
   const result = await fillAlarmDefinitionSchedule(definition, NOW, gateway, () => 'c1');
@@ -542,4 +544,30 @@ test('a confirmation after the deadline keeps the alarm with DEADLINE_PASSED', a
     describeAlarmRemains(result.status === 'alarm_remains' ? result.reason : '', ja).code,
     'DEADLINE_PASSED',
   );
+});
+
+test('ID-only verification respects capacity even when the OS accepts extra requests', async () => {
+  for (const initial of [63, 64]) {
+    const ids = new Set(Array.from({ length: initial }, (_, index) => String(index)));
+    const add = async (id: string) => { ids.add(id); return id; };
+    const gateway = withMainVerification(gatewayWith({
+      scheduleMain: () => add('main'),
+      scheduleCheckIn: () => add('optional'),
+    }), async () => new Set(ids));
+    const result = await fillAlarmDefinitionSchedule(definition, NOW, gateway, () => 'c1');
+    assert.equal(ids.size, 64);
+    assert.equal(ids.has('main'), initial === 63);
+    assert.equal(ids.has('optional'), false);
+    assert.equal(result.scheduledCycles.length, 64 - initial);
+  }
+});
+
+test('ID-only preflight fails closed if the pending count is unavailable', async () => {
+  let calls = 0;
+  const gateway = withMainVerification(gatewayWith({
+    scheduleMain: async () => { calls += 1; return 'main'; },
+  }), async () => { throw new Error('queue unavailable'); });
+  const result = await fillAlarmDefinitionSchedule(definition, NOW, gateway, () => 'c1');
+  assert.equal(calls, 0);
+  assert.equal(result.issues[0]?.code, 'MAIN_REGISTER_FAILED');
 });

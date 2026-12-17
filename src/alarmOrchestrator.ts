@@ -20,6 +20,8 @@ import { mergeWindowStepCount } from './stepWindow';
 
 export interface AlarmSchedulingGateway {
   readQueue?(): Promise<QueueInspection>;
+  /** For verification adapters that can list IDs but cannot inspect metadata. */
+  pendingCount?(): Promise<number>;
   /** Cancels an identified reservation and confirms its absence. */
   cancelScheduled?(notificationId: string): Promise<void>;
   scheduleMain(input: {

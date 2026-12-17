@@ -17,7 +17,7 @@ import {
   ReservationVerificationError,
   type TrackScheduledCycles,
 } from './alarmScheduleRollback';
-import { QueueIndex } from './queueInspection';
+import { NOTIFICATION_QUEUE_CAPACITY, QueueIndex } from './queueInspection';
 import { getCheckInAtMs } from './alarmPolicy';
 import {
   AppError,
@@ -428,8 +428,13 @@ export async function fillAlarmDefinitionSchedules(
   }
 
   async function requireSlot(code: ErrorCode): Promise<void> {
-    if (gateway.readQueue && !(await readQueue()).hasRoomFor(1)) {
-      throw new AppError(code);
+    if (gateway.readQueue) {
+      if (!(await readQueue()).hasRoomFor(1)) throw new AppError(code);
+    } else if (gateway.pendingCount) {
+      const count = await gateway.pendingCount();
+      if (!Number.isSafeInteger(count) || count < 0 || count >= NOTIFICATION_QUEUE_CAPACITY) {
+        throw new AppError(code);
+      }
     }
   }
 

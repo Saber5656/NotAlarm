@@ -83,7 +83,7 @@ function makeOs() {
       },
     } as AlarmSchedulingGateway,
     async list(): Promise<ReadonlySet<string>> {
-      if (os.listFails) throw new Error(SECRET);
+      if (os.listFails && scheduled.size > 0) throw new Error(SECRET);
       return new Set(scheduled.keys());
     },
     async cancel(id: string): Promise<void> {
