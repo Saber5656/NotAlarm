@@ -7,7 +7,7 @@ import { ALREADY_UP_OWNER, CHECK_IN_KIND, MAIN_ALARM_KIND } from '../src/alarmCo
 import { getCheckInAtMs } from '../src/alarmPolicy';
 import { makeAlarmRepeat } from '../src/alarmSchedule';
 import { dropUntrustedOccurrenceMetadata } from '../src/alarmStorage';
-import { fillAlarmDefinitionSchedule } from '../src/alarmScheduling';
+import { fillAlarmDefinitionSchedule, fillAlarmDefinitionSchedules } from '../src/alarmScheduling';
 import type { AlarmSchedulingGateway } from '../src/alarmOrchestrator';
 import { dateKeyInZone, readOccurrenceIdentity } from '../src/occurrenceIdentity';
 import { ScheduledNotificationRollbackError } from '../src/alarmScheduleRollback';
@@ -267,6 +267,7 @@ function harness(
     saved,
     orphanIds,
     orphanExact,
+    gateway,
     /** The last state that was really written. */
     durable: (fallback: StoredAlarmDefinition[]) =>
       saved.length > 0 ? saved[saved.length - 1] : fallback,
@@ -275,6 +276,7 @@ function harness(
       extra: {
         excluded?: string[];
         canSchedule?: boolean;
+        deferCheckIns?: boolean;
         nowMs?: () => number;
         originZone?: string | null;
         currentZone?: string;
@@ -285,6 +287,7 @@ function harness(
         excludedAlarmIds: new Set(extra.excluded ?? []),
         readQueue: async () => os.snapshot(),
         canSchedule: extra.canSchedule ?? true,
+        deferCheckIns: extra.deferCheckIns,
         nowMs: extra.nowMs ?? (() => options.now?.value ?? NOW),
         gateway,
         orphans,
@@ -2461,4 +2464,37 @@ describe('the stored origin zone does not advance past excluded alarms', () => {
       assert.equal(gate(old, []), true);
     });
   });
+});
+
+
+test('pre-refill reconciliation leaves the final two slots available for mains', async () => {
+  const alarms = [definition([
+    cycle(at(15), 'armed', { checkInNotificationId: undefined }),
+    cycle(at(16), 'armed', { checkInNotificationId: undefined }),
+  ])];
+  const os = osFor(alarms, 60);
+  const h = harness(os);
+  const first = await h.run(alarms, { deferCheckIns: true });
+  assert.equal(os.entries.size, 62);
+  assert.equal(first.queueKnown, true);
+  assert.equal(h.calls.length, 0);
+
+  const filled = await fillAlarmDefinitionSchedules(
+    [
+      definition([], { id: 'later', hour: 9, repeat: makeAlarmRepeat('today', NOW) }),
+      definition([], { id: 'earlier', hour: 8, repeat: makeAlarmRepeat('today', NOW) }),
+    ],
+    NOW,
+    { ...h.gateway, readQueue: async () => os.snapshot() },
+  );
+  assert.deepEqual(h.calls.map((call) => call.split(':')[0]), ['main', 'main']);
+  assert.equal(os.entries.size, 64);
+  const [later, earlier] = filled.map(({ scheduledCycles }) => scheduledCycles[0]);
+  assert.ok(earlier.dueAtMs < later.dueAtMs);
+  assert.ok(h.calls[0].endsWith(`:${earlier.dueAtMs}`));
+
+  const second = await h.run([...first.alarms, ...filled.map(({ definition }) => definition)]);
+  assert.equal(os.entries.size, 64);
+  assert.equal(second.statuses['alarm-1'], 'capacity_full');
+  assert.equal(os.cancelled.length, 0);
 });

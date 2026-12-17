@@ -42,7 +42,7 @@ export interface AlarmLifecycleInput {
   recoverSnoozes(): Promise<boolean>;
   reconcileWithQueue(
     knownAlarms: StoredAlarmDefinition[],
-    options?: { cancellationPending?: boolean },
+    options?: { cancellationPending?: boolean; deferCheckIns?: boolean },
   ): Promise<ReconciledState>;
   refillEnabledSchedules(
     trigger: ScheduleRefillTrigger,
@@ -160,7 +160,7 @@ export function useAlarmLifecycle({
           if (Platform.OS !== 'web' && safeToRefill) {
             // Compare with the OS queue before any refill adds new reservations.
             const before = alarmsRef.current;
-            const state = await reconcileWithQueue(restored);
+            const state = await reconcileWithQueue(restored, { deferCheckIns: true });
             if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
             if (state.freshness === 'fresh') {
               restored = state.alarms;
@@ -183,6 +183,12 @@ export function useAlarmLifecycle({
               if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
               if (next) {
                 setCurrentAlarms(next);
+                // Only now may repair use spare capacity for check-ins.
+                const repaired = await reconcileWithQueue(next);
+                if (isCurrent() && mounted && alarmsRef.current === next &&
+                    repaired.freshness === 'fresh') {
+                  setCurrentAlarms(repaired.alarms);
+                }
               }
             }
           }
@@ -273,7 +279,7 @@ export function useAlarmLifecycle({
           return async (isCurrent) => {
             if (!isCurrent() || !mounted || alarmsRef.current !== restored) return;
             const before = alarmsRef.current;
-            const state = await reconcileWithQueue(before);
+            const state = await reconcileWithQueue(before, { deferCheckIns: true });
             if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
             if (state.freshness === 'fresh') {
               setCurrentAlarms(state.alarms);
@@ -288,6 +294,12 @@ export function useAlarmLifecycle({
                 isCurrent() && mounted && next && alarmsRef.current === beforeRefill
               ) {
                 setCurrentAlarms(next);
+                // Only now may repair use spare capacity for check-ins.
+                const repaired = await reconcileWithQueue(next);
+                if (isCurrent() && mounted && alarmsRef.current === next &&
+                    repaired.freshness === 'fresh') {
+                  setCurrentAlarms(repaired.alarms);
+                }
               }
             } else {
               recordRefill(getSkippedRefillAttempt(state.alarms));

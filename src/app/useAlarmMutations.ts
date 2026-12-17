@@ -157,8 +157,11 @@ export function useAlarmMutations({
               definition,
               armedAtMs,
               schedulingGateway,
+              undefined,
+              undefined,
+              undefined,
+              track,
             );
-            track(filled.scheduledCycles);
             fillIssues.push(...filled.issues);
             if (
               getAlarmScheduleIssueSeverity(filled.issues) === 'danger' &&
@@ -273,8 +276,8 @@ export function useAlarmMutations({
                 undefined,
                 undefined,
                 await loadPlanningZone(AsyncStorage),
+                track,
               );
-              track(filled.scheduledCycles);
               fillIssues.push(...filled.issues);
               if (
                 getAlarmScheduleIssueSeverity(filled.issues) === 'danger' &&

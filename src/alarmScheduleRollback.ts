@@ -1,5 +1,5 @@
 import type { StoredAlarm } from './alarmStorage';
-import { describeErrorCode, type ErrorCode } from './errorCatalog';
+import { AppError, describeErrorCode, type ErrorCode } from './errorCatalog';
 
 export interface ScheduledNotificationRollbackGateway {
   cancelScheduled(notificationId: string | undefined): Promise<void>;
@@ -27,6 +27,13 @@ function mainIdsOf(cycles: readonly StoredAlarm[]): string[] {
   return cycles
     .map((cycle) => cycle.mainAlarmId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
+/** The final readback found reservations that cannot be checkpointed. */
+export class ReservationVerificationError extends AppError {
+  constructor(readonly foreignIds: ReadonlySet<string>) {
+    super('MAIN_PARTIAL');
+  }
 }
 
 export class ScheduledNotificationRollbackError extends Error {
@@ -76,6 +83,7 @@ export async function recordRollbackFailures(
 export async function rollbackScheduledCycles(
   cycles: readonly StoredAlarm[],
   gateway: ScheduledNotificationRollbackGateway,
+  foreignIds?: ReadonlySet<string>,
 ): Promise<ScheduledNotificationRollbackFailure[]> {
   const ids = [
     ...new Set(
@@ -89,6 +97,7 @@ export async function rollbackScheduledCycles(
   const failures: ScheduledNotificationRollbackFailure[] = [];
 
   for (const notificationId of ids) {
+    if (foreignIds?.has(notificationId)) continue;
     try {
       await gateway.cancelScheduled(notificationId);
     } catch {
@@ -120,7 +129,11 @@ export async function withScheduledNotificationRollback<T>(
     await settlement?.releaseProvisional(mainIdsOf(scheduledCycles));
     return result;
   } catch (error) {
-    const failures = await rollbackScheduledCycles(scheduledCycles, gateway);
+    const failures = await rollbackScheduledCycles(
+      scheduledCycles,
+      gateway,
+      error instanceof ReservationVerificationError ? error.foreignIds : undefined,
+    );
     if (settlement) {
       const failed = new Set(failures.map((failure) => failure.notificationId));
       const mainIds = mainIdsOf(scheduledCycles);

@@ -272,3 +272,14 @@ test('the planning zone is remembered only for a non-stale, settled result', asy
   await stale.reconcile(stale.stored);
   assert.deepEqual(stale.savedZones, []);
 });
+
+
+test('a post-refill check-in pass does not reuse an in-flight deferral pass', async () => {
+  const gate = deferred();
+  const h = harness({ gate: gate.promise });
+  const first = h.reconcile(h.stored, true);
+  const second = h.reconcile(h.stored);
+  gate.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(h.captured.map(({ deferCheckIns }) => deferCheckIns), [true, false]);
+});

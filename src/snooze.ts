@@ -1,10 +1,10 @@
+import { NOTIFICATION_QUEUE_CAPACITY } from './queueInspection';
 import type { StoredAlarm, StoredAlarmDefinition } from './alarmStorage';
 
 /** Initial product default; fixed, not user-configurable. */
 export const SNOOZE_INTERVAL_MS = 5 * 60_000;
 export const SNOOZE_MAX_COUNT = 3;
-/** iOS keeps at most 64 pending local notifications, other apps included. */
-export const NOTIFICATION_CAPACITY = 64;
+export { NOTIFICATION_QUEUE_CAPACITY as NOTIFICATION_CAPACITY };
 
 /**
  * Snooze state of one occurrence. It never changes `dueAtMs` of the cycle, so
@@ -321,7 +321,7 @@ export function createSnoozeService({
   transact,
   nowMs,
   makeId,
-  capacity = NOTIFICATION_CAPACITY,
+  capacity = NOTIFICATION_QUEUE_CAPACITY,
 }: SnoozeServiceDependencies): SnoozeService {
   // Snooze, stop and recovery run one at a time so a double press, or a stop
   // racing a snooze, always sees the state the previous one left.

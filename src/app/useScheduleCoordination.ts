@@ -115,9 +115,9 @@ export function useScheduleCoordination(input: {
   const reconcileWithQueue = useCallback(
     async (
       knownAlarms: StoredAlarmDefinition[],
-      options: { cancellationPending?: boolean } = {},
+      options: { cancellationPending?: boolean; deferCheckIns?: boolean } = {},
     ): Promise<ReconciledState> => {
-      const result = await reconcileScheduleWithQueue(knownAlarms);
+      const result = await reconcileScheduleWithQueue(knownAlarms, options.deferCheckIns);
       const state = assessReconciledState(result, knownAlarms, options);
       if (!result || isObsoleteReconcileResult(result)) {
         return state;
@@ -184,8 +184,8 @@ export function useScheduleCoordination(input: {
                 undefined,
                 undefined,
                 await loadPlanningZone(AsyncStorage),
+                track,
               );
-              track(filled.scheduledCycles);
               updated.push(filled.definition);
               issues.push(...filled.issues);
               if (filled.originUnverified) {

@@ -56,6 +56,7 @@ export interface QueueReconcilerDeps {
 async function reconcileScheduleWithQueueOnce(
   deps: QueueReconcilerDeps,
   knownAlarms: readonly StoredAlarmDefinition[],
+  deferCheckIns: boolean,
 ): Promise<ScheduleReconcileResult | null> {
   if (!deps.isSupported) {
     return null;
@@ -127,6 +128,7 @@ async function reconcileScheduleWithQueueOnce(
           // Checked against the real planning clock when the plan is made.
           currentZone: zone,
           canSchedule,
+          deferCheckIns,
           nowMs: deps.nowMs,
           gateway: passGateway,
           checkpoint,
@@ -193,14 +195,21 @@ export function createQueueReconciler(
   deps: QueueReconcilerDeps,
 ): (
   knownAlarms: readonly StoredAlarmDefinition[],
+  deferCheckIns?: boolean,
 ) => Promise<ScheduleReconcileResult | null> {
   let inFlight: Promise<ScheduleReconcileResult | null> | null = null;
+  let inFlightDefersCheckIns = false;
 
-  return function reconcileScheduleWithQueue(knownAlarms) {
+  return function reconcileScheduleWithQueue(
+    knownAlarms,
+    deferCheckIns = false,
+  ): Promise<ScheduleReconcileResult | null> {
     if (inFlight) {
-      return inFlight;
+      if (inFlightDefersCheckIns === deferCheckIns) return inFlight;
+      return inFlight.then(() => reconcileScheduleWithQueue(knownAlarms, deferCheckIns));
     }
-    const run = reconcileScheduleWithQueueOnce(deps, knownAlarms).finally(() => {
+    inFlightDefersCheckIns = deferCheckIns;
+    const run = reconcileScheduleWithQueueOnce(deps, knownAlarms, deferCheckIns).finally(() => {
       inFlight = null;
     });
     inFlight = run;

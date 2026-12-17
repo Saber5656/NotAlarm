@@ -3,7 +3,7 @@ import {
   type AlarmScheduleIssue,
   type RefillAttempt,
   describeScheduleIssues,
-  fillAlarmDefinitionSchedule,
+  fillAlarmDefinitionSchedules,
   getAlarmScheduleIssueKey,
   getSkippedRefillAttempt,
 } from '../../alarmScheduling';
@@ -13,7 +13,7 @@ import {
   type ScheduledNotificationRollbackGateway,
   withScheduledNotificationRollback,
 } from '../../alarmScheduleRollback';
-import type { StoredAlarm, StoredAlarmDefinition } from '../../alarmStorage';
+import type { StoredAlarmDefinition } from '../../alarmStorage';
 import { errorCodeOf } from '../../errorCatalog';
 import { noticeFromCodeIn, type Messages } from '../../i18n';
 import { rememberRebuild } from '../../i18n/localizedNotice';
@@ -72,60 +72,6 @@ export interface RefillCoordinator {
   ): Promise<StoredAlarmDefinition[] | null>;
 }
 
-async function fillEnabledSchedules(
-  deps: RefillCoordinatorDeps,
-  alarms: StoredAlarmDefinition[],
-  nowMs: number,
-  excludedAlarmIds: ReadonlySet<string>,
-  originZone: string | null,
-): Promise<{
-  alarms: StoredAlarmDefinition[];
-  issues: AlarmScheduleIssue[];
-  scheduledCycles: StoredAlarm[];
-  /** Alarms left short because a stopped day's origin zone is unknown. */
-  unverifiedAlarmIds: string[];
-}> {
-  const next: StoredAlarmDefinition[] = [];
-  const issues: AlarmScheduleIssue[] = [];
-  const scheduledCycles: StoredAlarm[] = [];
-  const unverifiedAlarmIds: string[] = [];
-
-  for (const alarm of alarms) {
-    if (!alarm.enabled || excludedAlarmIds.has(alarm.id)) {
-      next.push(alarm);
-      continue;
-    }
-
-    try {
-      const filled = await fillAlarmDefinitionSchedule(
-        alarm,
-        nowMs,
-        deps.scheduling,
-        undefined,
-        undefined,
-        originZone,
-      );
-      next.push(filled.definition);
-      issues.push(...filled.issues);
-      scheduledCycles.push(...filled.scheduledCycles);
-      if (filled.originUnverified) {
-        unverifiedAlarmIds.push(alarm.id);
-      }
-    } catch (error) {
-      next.push(alarm);
-      issues.push({
-        kind: 'main_schedule_failed',
-        alarmId: alarm.id,
-        cycleId: 'schedule-recovery',
-        dueAtMs: nowMs,
-        code: errorCodeOf(error, 'MAIN_REGISTER_FAILED'),
-      });
-    }
-  }
-
-  return { alarms: next, issues, scheduledCycles, unverifiedAlarmIds };
-}
-
 async function refillEnabledSchedulesOnce(
   deps: RefillCoordinatorDeps,
   trigger: ScheduleRefillTrigger,
@@ -167,19 +113,23 @@ async function refillEnabledSchedulesOnce(
             return current;
           }
           attemptedAlarmIds = current.map((alarm) => alarm.id);
-          const filled = await fillEnabledSchedules(
-            deps,
-            current,
-            deps.nowMs(),
-            pendingAlarmIds,
-            // Stopped days that predate their own identity are dated by the
-            // zone the schedule was last reconciled in.
-            await deps.loadPlanningZone(),
+          const eligible = current.filter(
+            (alarm) => alarm.enabled && !pendingAlarmIds.has(alarm.id),
           );
-          track(filled.scheduledCycles);
-          fillIssues.push(...filled.issues);
-          unverifiedAlarmIds.push(...filled.unverifiedAlarmIds);
-          return filled.alarms;
+          const filled = await fillAlarmDefinitionSchedules(
+            eligible,
+            deps.nowMs(),
+            deps.scheduling,
+            { originZone: await deps.loadPlanningZone(), track },
+          );
+          const updated = new Map<string, StoredAlarmDefinition>();
+          for (const result of filled) {
+            const { definition } = result;
+            updated.set(definition.id, definition);
+            fillIssues.push(...result.issues);
+            if (result.originUnverified) unverifiedAlarmIds.push(definition.id);
+          }
+          return current.map((alarm) => updated.get(alarm.id) ?? alarm);
         }),
       deps.cancellation,
       deps.orphans,

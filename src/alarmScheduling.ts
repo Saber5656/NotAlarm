@@ -11,10 +11,16 @@ import {
 import { getUpcomingAlarmTimes, SCHEDULED_OCCURRENCES_PER_ALARM } from './alarmSchedule';
 import {
   type AlarmSchedulingGateway,
-  scheduleAlarmNotificationsFailSafe,
 } from './alarmOrchestrator';
+import { CHECK_IN_KIND, MAIN_ALARM_KIND } from './alarmContracts';
+import {
+  ReservationVerificationError,
+  type TrackScheduledCycles,
+} from './alarmScheduleRollback';
+import { QueueIndex } from './queueInspection';
 import { getCheckInAtMs } from './alarmPolicy';
 import {
+  AppError,
   type ErrorCode,
   type ErrorNotice,
   describeErrorCode,
@@ -199,21 +205,23 @@ export function getSkippedRefillAttempt(
   };
 }
 
-export async function fillAlarmDefinitionSchedule(
+interface SchedulePlan extends AlarmScheduleFillResult {
+  dueTimes: number[];
+}
+
+function planAlarmDefinitionSchedule(
   definition: StoredAlarmDefinition,
   nowMs: number,
-  gateway: AlarmSchedulingGateway,
-  makeCycleId: () => string = defaultCycleId,
-  planningZone: string = currentPlanningZone(),
-  /** The zone stored occurrences without their own identity were planned in. */
+  planningZone: string,
   originZone?: string | null,
-): Promise<AlarmScheduleFillResult> {
+): SchedulePlan {
   const normalizedCycles = normalizeCycles(definition.cycles, nowMs);
   if (!definition.enabled) {
     return {
       definition: { ...definition, cycles: normalizedCycles },
       issues: [],
       scheduledCycles: [],
+      dueTimes: [],
     };
   }
 
@@ -234,6 +242,7 @@ export async function fillAlarmDefinitionSchedule(
       definition: { ...definition, cycles: normalizedCycles },
       issues: [],
       scheduledCycles: [],
+      dueTimes: [],
       originUnverified: true,
     };
   }
@@ -248,7 +257,7 @@ export async function fillAlarmDefinitionSchedule(
       (cycle.phase === 'armed' || cycle.phase === 'step_candidate') &&
       cycle.dueAtMs > nowMs,
   );
-  let activeCycleCount = activeCycles.length;
+  const activeCycleCount = activeCycles.length;
   // Older planners could reserve the right date at the wrong wall-clock time.
   const occupiedActiveDates = new Set(
     activeCycles.map((cycle) =>
@@ -291,18 +300,17 @@ export async function fillAlarmDefinitionSchedule(
       },
       issues: [],
       scheduledCycles: [],
+      dueTimes: [],
     };
   }
   const occupiedDueTimes = new Set(
     stampedCycles.map((cycle) => cycle.dueAtMs),
   );
-  const cycles = [...stampedCycles];
   let skippedBlockedDay = false;
-  const issues: AlarmScheduleIssue[] = [];
-  const scheduledCycles: StoredAlarm[] = [];
+  const plannedTimes: number[] = [];
 
   for (const dueAtMs of dueTimes) {
-    if (activeCycleCount >= targetActiveCycles) {
+    if (activeCycleCount + plannedTimes.length >= targetActiveCycles) {
       break;
     }
     if (occupiedDueTimes.has(dueAtMs)) {
@@ -321,90 +329,236 @@ export async function fillAlarmDefinitionSchedule(
       }
     }
 
-    const armedAtMs = nowMs;
-    const cycleId = makeCycleId();
-    try {
-      const scheduled = await scheduleAlarmNotificationsFailSafe(gateway, {
-        alarmId: definition.id,
-        cycleId,
-        dueAtMs,
-        checkInAtMs: getCheckInAtMs(dueAtMs, armedAtMs),
-        repeats: definition.repeat.kind !== 'today',
-      });
-
-      const cycle: StoredAlarm = {
-        alarmId: definition.id,
-        cycleId,
-        mainAlarmId: scheduled.mainAlarmId,
-        checkInNotificationId: scheduled.checkInNotificationId,
-        armedAtMs,
-        dueAtMs,
-        phase: 'armed',
-        stepCount: 0,
-        stepCandidateRecorded: false,
-        // Every new cycle carries its own logical date and zone.
-        ...identity,
-      };
-      cycles.push(cycle);
-      scheduledCycles.push(cycle);
-      occupiedDueTimes.add(dueAtMs);
-      if (dateKey !== null) {
-        occupiedActiveDates.add(dateKey);
-      }
-      activeCycleCount += 1;
-
-      if (scheduled.checkInErrorCode) {
-        issues.push({
-          kind: 'check_in_schedule_failed',
-          alarmId: definition.id,
-          cycleId,
-          dueAtMs,
-          mainAlarmId: scheduled.mainAlarmId,
-          code: scheduled.checkInErrorCode,
-        });
-      }
-    } catch (error) {
-      issues.push({
-        kind: 'main_schedule_failed',
-        alarmId: definition.id,
-        cycleId,
-        dueAtMs,
-        // Only a catalog code survives; the thrown message is never kept.
-        code: errorCodeOf(error, 'MAIN_REGISTER_FAILED'),
-      });
-      break;
-    }
+    plannedTimes.push(dueAtMs);
+    if (dateKey !== null) occupiedActiveDates.add(dateKey);
   }
 
-  if (
+  const stoppedToday =
     activeCycleCount === 0 &&
+    plannedTimes.length === 0 &&
     definition.repeat.kind === 'today' &&
     (skippedBlockedDay ||
       normalizedCycles.some(
         (cycle) =>
           cycle.dueAtMs > nowMs &&
           (cycle.phase === 'suppressed' || cycle.phase === 'dismissed'),
-      ))
-  ) {
-    return {
-      definition: {
-        ...definition,
-        enabled: false,
-        cycles: cycles.sort((left, right) => left.dueAtMs - right.dueAtMs),
-      },
-      issues,
-      scheduledCycles,
-    };
-  }
+      ));
 
   return {
     definition: {
       ...definition,
-      cycles: cycles.sort((left, right) => left.dueAtMs - right.dueAtMs),
+      enabled: !stoppedToday,
+      cycles: stampedCycles,
     },
-    issues,
-    scheduledCycles,
+    dueTimes: plannedTimes,
+    issues: [],
+    scheduledCycles: [],
   };
+}
+
+export async function fillAlarmDefinitionSchedule(
+  definition: StoredAlarmDefinition,
+  nowMs: number,
+  gateway: AlarmSchedulingGateway,
+  makeCycleId?: () => string,
+  planningZone?: string,
+  originZone?: string | null,
+  track?: TrackScheduledCycles,
+): Promise<AlarmScheduleFillResult> {
+  const [result] = await fillAlarmDefinitionSchedules([definition], nowMs, gateway, {
+    makeCycleId,
+    planningZone,
+    originZone,
+    track,
+  });
+  return result;
+}
+
+export async function fillAlarmDefinitionSchedules(
+  definitions: readonly StoredAlarmDefinition[],
+  nowMs: number,
+  gateway: AlarmSchedulingGateway,
+  {
+    makeCycleId = defaultCycleId,
+    planningZone = currentPlanningZone(),
+    originZone,
+    track,
+  }: {
+    makeCycleId?: () => string;
+    planningZone?: string;
+    originZone?: string | null;
+    track?: TrackScheduledCycles;
+  } = {},
+): Promise<AlarmScheduleFillResult[]> {
+  const plans = definitions.map((definition): SchedulePlan => {
+    try {
+      return planAlarmDefinitionSchedule(definition, nowMs, planningZone, originZone);
+    } catch (error) {
+      return {
+        definition,
+        dueTimes: [],
+        scheduledCycles: [],
+        issues: [{
+          kind: 'main_schedule_failed',
+          alarmId: definition.id,
+          cycleId: 'schedule-recovery',
+          dueAtMs: nowMs,
+          code: errorCodeOf(error, 'MAIN_REGISTER_FAILED'),
+        }],
+      };
+    }
+  });
+
+  const candidates = plans
+    .flatMap((plan) => plan.dueTimes.map((dueAtMs) => ({ plan, dueAtMs })))
+    .sort((left, right) => left.dueAtMs - right.dueAtMs);
+  const failedPlans = new Set<SchedulePlan>();
+  const reservations: {
+    plan: SchedulePlan;
+    cycle: StoredAlarm;
+    checkInAtMs: number;
+  }[] = [];
+
+  async function readQueue(): Promise<QueueIndex> {
+    const inspection = await gateway.readQueue?.().catch(() => undefined);
+    if (inspection?.kind !== 'known') {
+      throw new AppError('MAIN_REGISTER_FAILED');
+    }
+    return new QueueIndex(inspection.entries);
+  }
+
+  async function requireSlot(code: ErrorCode): Promise<void> {
+    if (gateway.readQueue && !(await readQueue()).hasRoomFor(1)) {
+      throw new AppError(code);
+    }
+  }
+
+  // Reserve all mains in due-time order before spending any slots on check-ins.
+  for (const { plan, dueAtMs } of candidates) {
+    if (failedPlans.has(plan)) continue;
+    const { id: alarmId, repeat } = plan.definition;
+    const cycleId = makeCycleId();
+    try {
+      const identity = stampOccurrence(dueAtMs, planningZone);
+      await requireSlot('MAIN_PARTIAL');
+      const mainAlarmId = await gateway.scheduleMain({
+        alarmId,
+        cycleId,
+        dueAtMs,
+        repeats: repeat.kind !== 'today',
+      });
+      const cycle: StoredAlarm = {
+        ...identity,
+        alarmId,
+        cycleId,
+        mainAlarmId,
+        armedAtMs: nowMs,
+        dueAtMs,
+        phase: 'armed',
+        stepCount: 0,
+        stepCandidateRecorded: false,
+      };
+      track?.([cycle]);
+      plan.definition.cycles.push(cycle);
+      plan.scheduledCycles.push(cycle);
+      reservations.push({ plan, cycle, checkInAtMs: getCheckInAtMs(dueAtMs, nowMs) });
+    } catch (error) {
+      failedPlans.add(plan);
+      plan.issues.push({
+        kind: 'main_schedule_failed',
+        alarmId,
+        cycleId,
+        dueAtMs,
+        code: errorCodeOf(error, 'MAIN_REGISTER_FAILED'),
+      });
+    }
+  }
+
+  function reportCheckInFailure(plan: SchedulePlan, cycle: StoredAlarm, code: ErrorCode) {
+    const { alarmId, cycleId, dueAtMs, mainAlarmId } = cycle;
+    plan.issues.push({
+      kind: 'check_in_schedule_failed',
+      alarmId,
+      cycleId,
+      dueAtMs,
+      mainAlarmId,
+      code,
+    });
+  }
+
+  for (const { plan, cycle, checkInAtMs } of reservations) {
+    const { alarmId, cycleId, mainAlarmId } = cycle;
+    try {
+      await requireSlot('CHECKIN_PARTIAL');
+      cycle.checkInNotificationId = await gateway.scheduleCheckIn({
+        alarmId,
+        cycleId,
+        mainAlarmId,
+        checkInAtMs,
+      });
+    } catch (error) {
+      reportCheckInFailure(
+        plan,
+        cycle,
+        errorCodeOf(error, 'CHECKIN_REGISTER_FAILED') === 'CHECKIN_PARTIAL'
+          ? 'CHECKIN_PARTIAL'
+          : 'CHECKIN_REGISTER_FAILED',
+      );
+    }
+  }
+
+  // Later registrations can invalidate a main that passed its initial readback.
+  if (gateway.readQueue && reservations.length > 0) {
+    let queue = await readQueue();
+    const cleanupAttempted = new Set<string>();
+    while (true) {
+      const foreignIds = new Set<string>();
+      let invalidMain = false;
+      let needsReadback = false;
+      for (const { plan, cycle, checkInAtMs } of reservations) {
+        const { alarmId, cycleId, dueAtMs, mainAlarmId, checkInNotificationId } = cycle;
+        const main = queue.match({
+          id: mainAlarmId, kind: MAIN_ALARM_KIND, alarmId, cycleId, atMs: dueAtMs,
+        });
+        if (main !== 'present') invalidMain = true;
+        if (main === 'foreign') foreignIds.add(mainAlarmId);
+        if (!checkInNotificationId) continue;
+        const checkIn = queue.match({
+          id: checkInNotificationId, kind: CHECK_IN_KIND, alarmId, cycleId,
+          mainAlarmId, atMs: checkInAtMs,
+        });
+        if (checkIn === 'present') continue;
+        if (checkIn === 'absent' || checkIn === 'foreign') {
+          delete cycle.checkInNotificationId;
+        }
+        if (cleanupAttempted.has(checkInNotificationId)) continue;
+        cleanupAttempted.add(checkInNotificationId);
+        reportCheckInFailure(plan, cycle, 'CHECKIN_PARTIAL');
+        if (checkIn !== 'absent' && checkIn !== 'foreign' && gateway.cancelScheduled) {
+          // Keep the exact id linked until readback confirms it is gone.
+          await gateway.cancelScheduled(checkInNotificationId).catch(() => undefined);
+          needsReadback = true;
+        }
+      }
+      if (needsReadback) {
+        queue = await readQueue().catch(() => {
+          throw new ReservationVerificationError(foreignIds);
+        });
+        continue;
+      }
+      if (invalidMain || !queue.hasRoomFor(0)) {
+        throw new ReservationVerificationError(foreignIds);
+      }
+      break;
+    }
+  }
+
+  for (const plan of plans) {
+    if (plan.dueTimes.length > 0) {
+      plan.definition.cycles.sort((left, right) => left.dueAtMs - right.dueAtMs);
+    }
+  }
+  return plans;
 }
 
 export function getNextMonitoringCycle(

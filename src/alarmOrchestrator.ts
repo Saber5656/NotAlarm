@@ -15,9 +15,13 @@ import {
 } from './alarmDefinitionMutations';
 import { describeErrorCode, type ErrorCode } from './errorCatalog';
 import type { StoredAlarm } from './alarmStorage';
+import type { QueueInspection } from './queueInspection';
 import { mergeWindowStepCount } from './stepWindow';
 
 export interface AlarmSchedulingGateway {
+  readQueue?(): Promise<QueueInspection>;
+  /** Cancels an identified reservation and confirms its absence. */
+  cancelScheduled?(notificationId: string): Promise<void>;
   scheduleMain(input: {
     alarmId: string;
     cycleId: string;

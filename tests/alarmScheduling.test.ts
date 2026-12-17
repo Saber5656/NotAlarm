@@ -62,9 +62,11 @@ test('an enabled daily alarm receives three independent notification cycles', as
     result.definition.cycles.map((cycle) => cycle.alarmId),
     ['alarm-1', 'alarm-1', 'alarm-1'],
   );
-  assert.deepEqual(calls.slice(0, 2), [
-    `main:alarm-1:cycle-1:${new Date(2026, 7, 20, 7, 0, 0).getTime()}`,
-    'check:alarm-1:cycle-1:main-cycle-1',
+  assert.deepEqual(calls, [
+    ...result.definition.cycles.map(({ cycleId, dueAtMs }) => `main:alarm-1:${cycleId}:${dueAtMs}`),
+    ...result.definition.cycles.map(
+      ({ cycleId, mainAlarmId }) => `check:alarm-1:${cycleId}:${mainAlarmId}`,
+    ),
   ]);
 });
 

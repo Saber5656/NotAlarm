@@ -197,7 +197,7 @@ test('an unfinished deletion blocks refill reservations and new alarms', () => {
   const refill = blockIn(
     OWNER.refill,
     'deps.storage.mutate(async (current) => {\n          // An unfinished deletion',
-    'fillEnabledSchedules(',
+    'fillAlarmDefinitionSchedules(',
   );
   assert.match(refill, /deps\.hasPendingReset\(\)/);
   assert.match(refill, /return current;/);
@@ -349,7 +349,7 @@ test('a pending storage reset is checked before any reconcile, recovery or refil
     reconcile.lastIndexOf('deps.hasPendingReset()') <
       reconcile.indexOf('deps.reconcileSchedules('),
   );
-  const refill = blockIn(OWNER.refill, 'async function refillEnabledSchedulesOnce', 'fillEnabledSchedules(');
+  const refill = blockIn(OWNER.refill, 'async function refillEnabledSchedulesOnce', 'fillAlarmDefinitionSchedules(');
   assert.match(refill, /deps\.hasPendingReset\(\)/);
   const foreground = blockIn(...FOREGROUND);
   assert.ok(
@@ -662,22 +662,23 @@ test('the stored origin zone advances only through the shared gate, in the zone 
 
 test('every refill path hands the stored origin zone to the fill', () => {
   const owners = [OWNER.refill, OWNER.schedule, OWNER.mutations];
-  const calls = owners.reduce((sum, name) => sum + countIn(name, /fillAlarmDefinitionSchedule\(/g), 0);
+  const calls = owners.reduce((sum, name) => sum + countIn(name, /fillAlarmDefinitionSchedules?\(/g), 0);
   const withOrigin =
     countIn(OWNER.coordinators, /loadPlanningZone\(AsyncStorage\)/g) +
     countIn(OWNER.schedule, /await loadPlanningZone\(AsyncStorage\)/g) +
     countIn(OWNER.mutations, /await loadPlanningZone\(AsyncStorage\)/g);
-  // refill (via fillEnabledSchedules), completion refill, enable, and the new
+  // Batch refill, completion refill, enable, and the new
   // alarm, which has no history and so no origin zone.
   assert.equal(calls, 4);
-  assert.equal(countIn(OWNER.refill, /fillAlarmDefinitionSchedule\(/g), 1);
+  assert.equal(countIn(OWNER.refill, /fillAlarmDefinitionSchedules\(/g), 1);
   assert.equal(countIn(OWNER.schedule, /fillAlarmDefinitionSchedule\(/g), 1);
   assert.equal(countIn(OWNER.mutations, /fillAlarmDefinitionSchedule\(/g), 2);
   // Reconcile and refill read it through the coordinators; completion refill
   // and enable read it themselves.
   assert.ok(withOrigin >= 4, `origin zone read ${withOrigin} times`);
   assert.match(read(OWNER.refill), /await deps\.loadPlanningZone\(\)/);
-  const refill = blockIn(OWNER.refill, 'async function fillEnabledSchedules', 'async function refillEnabledSchedulesOnce');
+  const refill = blockIn(OWNER.refill, 'async function refillEnabledSchedulesOnce', 'export function createRefillCoordinator');
+  assert.match(refill, /originZone: await deps\.loadPlanningZone\(\)/);
   assert.match(refill, /unverifiedAlarmIds/);
 });
 
@@ -832,4 +833,16 @@ test('launch and resume share the guarded cancellation recovery service', () => 
   const service = read(OWNER.alarmServices).split('export async function recoverPendingAlarmCancellations')[1];
   assert.match(service, /recoveryNow: Date.now/);
   assert.match(service, /await loadPendingAlarmCancellations\(\)\)\.find/);
+});
+
+test('startup and foreground defer optional repairs until refill reserves mains', () => {
+  const lifecycle = read(OWNER.lifecycle);
+  assert.match(lifecycle, /reconcileWithQueue\(restored, \{ deferCheckIns: true \}\)/);
+  assert.match(lifecycle, /reconcileWithQueue\(before, \{ deferCheckIns: true \}\)/);
+  assert.match(lifecycle, /await refillEnabledSchedules\('startup', restored\)[\s\S]*?reconcileWithQueue\(next\)/);
+  assert.match(lifecycle, /await refillEnabledSchedules\(\s*'foreground',[\s\S]*?reconcileWithQueue\(next\)/);
+});
+
+test('the native scheduling gateway exposes queue inspection through main verification', () => {
+  assert.match(read(OWNER.gateways), /withMainVerification\(\s*\{[\s\S]*?readQueue: readScheduledNotificationQueue/);
 });

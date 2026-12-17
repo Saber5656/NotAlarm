@@ -19,6 +19,7 @@ import {
   listPresentedNotificationSnapshots,
   listScheduledNotificationIds,
   listScheduledNotificationSnapshots,
+  readScheduledNotificationQueue,
   scheduleCheckInNotification,
   scheduleMainAlarmNotification,
   scheduleSnoozeNotification,
@@ -47,6 +48,8 @@ export const orphanStore = createOrphanStore(AsyncStorage);
 // reservations wait until it is resolved.
 export const schedulingGateway = withMainVerification(
   {
+    readQueue: readScheduledNotificationQueue,
+    cancelScheduled: cancelNotificationIfPresent,
     scheduleMain: scheduleMainAlarmNotification,
     scheduleCheckIn: scheduleCheckInNotification,
   },

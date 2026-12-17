@@ -4,6 +4,7 @@ import type { Messages } from './i18n/messages';
 import {
   scheduleAlarmNotificationsFailSafe,
   type AlarmSchedulingGateway,
+  type ScheduledAlarmNotifications,
 } from './alarmOrchestrator';
 import {
   CHECK_IN_KIND,
@@ -123,6 +124,8 @@ export interface ReconcileInput {
   /** Read again after every change, so each step is confirmed against the OS. */
   readQueue: () => Promise<QueueInspection>;
   canSchedule: boolean;
+  /** Leave optional registrations until the lifecycle refill reserves its mains. */
+  deferCheckIns?: boolean;
   nowMs: () => number;
   gateway: ReconcileGateway;
   checkpoint: (alarms: StoredAlarmDefinition[]) => Promise<void>;
@@ -688,7 +691,11 @@ class Run {
         await this.freeStaleCheckIn(cycle);
       }
       // Old and new coexist during a migration, so it needs its own slot.
-      if (!this.queue!.hasRoomFor(1)) {
+      if (!this.queue) {
+        this.mark(alarmId, 'unverified');
+        return;
+      }
+      if (!this.queue.hasRoomFor(1)) {
         this.mark(alarmId, 'capacity_full');
         return;
       }
@@ -914,6 +921,7 @@ class Run {
     /** A legacy relative check-in this one replaces (cancelled after the save). */
     replacingId?: string,
   ): Promise<void> {
+    if (this.input.deferCheckIns) return;
     const checkInAtMs = getCheckInAtMs(cycle.dueAtMs, cycle.armedAtMs);
     if (checkInAtMs <= this.input.nowMs() || cycle.dueAtMs <= this.input.nowMs()) {
       return;
@@ -1171,8 +1179,12 @@ class Run {
     if (dueAtMs <= this.input.nowMs()) {
       return 'stop';
     }
-    // main + check-in must both fit; foreign entries count as well.
-    if (!this.queue!.hasRoomFor(2)) {
+    const { gateway, deferCheckIns } = this.input;
+    if (!this.queue) {
+      this.mark(alarmId, 'unverified');
+      return 'stop';
+    }
+    if (!this.queue.hasRoomFor(deferCheckIns ? 1 : 2)) {
       this.mark(alarmId, 'capacity_full');
       return 'stop';
     }
@@ -1180,16 +1192,11 @@ class Run {
     const armedAtMs = this.input.nowMs();
     let created: StoredAlarm;
     try {
-      const scheduled = await scheduleAlarmNotificationsFailSafe(
-        this.input.gateway,
-        {
-          alarmId,
-          cycleId,
-          dueAtMs,
-          checkInAtMs: getCheckInAtMs(dueAtMs, armedAtMs),
-          repeats: definition.repeat.kind !== 'today',
-        },
-      );
+      const main = { alarmId, cycleId, dueAtMs, repeats: definition.repeat.kind !== 'today' };
+      const checkInAtMs = getCheckInAtMs(dueAtMs, armedAtMs);
+      const scheduled: ScheduledAlarmNotifications = deferCheckIns
+        ? { mainAlarmId: await gateway.scheduleMain(main), checkInAtMs }
+        : await scheduleAlarmNotificationsFailSafe(gateway, { ...main, checkInAtMs });
       created = {
         alarmId,
         cycleId,

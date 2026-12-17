@@ -3,6 +3,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { ALREADY_UP_OWNER, CHECK_IN_KIND, MAIN_ALARM_KIND } from '../src/alarmContracts';
+import { withMainVerification } from '../src/mainAlarmVerification';
+import type { QueueEntry, QueueInspection } from '../src/queueInspection';
+import { fillAlarmDefinitionSchedule } from '../src/alarmScheduling';
+import { withScheduledNotificationRollback } from '../src/alarmScheduleRollback';
 import { makeAlarmRepeat } from '../src/alarmSchedule';
 import type { StoredAlarmDefinition } from '../src/alarmStorage';
 import {
@@ -42,6 +47,10 @@ function deferred<T = void>() {
 }
 
 interface Options {
+  pendingCount?: number;
+  readQueue?(entries: QueueEntry[]): QueueInspection;
+  corruptCheckInFor?: string;
+  corruptMainOnCheckIn?: 'missing' | 'foreign';
   isSupported?: boolean;
   stored?: StoredAlarmDefinition[];
   granted?: boolean;
@@ -58,23 +67,65 @@ function harness(options: Options = {}) {
   const calls: string[] = [];
   let stored = options.stored ?? [alarm('a'), alarm('b')];
   let sequence = 0;
+  const queue = new Map<string, QueueEntry>();
+  for (let index = 0; index < (options.pendingCount ?? 0); index += 1) {
+    const id = `foreign-${index}`;
+    queue.set(id, { id, owned: null, trigger: { kind: 'unknown' } });
+  }
+  const journal = new Set<string>();
+  const scheduling = {
+    scheduleMain: async ({ alarmId, cycleId, dueAtMs, identifier }: Parameters<RefillCoordinatorDeps['scheduling']['scheduleMain']>[0]) => {
+      calls.push(`main:${alarmId}`);
+      if (options.failMain) throw new Error('os refused');
+      const id = identifier ?? `main-${++sequence}`;
+      queue.set(id, {
+        id,
+        owned: { owner: ALREADY_UP_OWNER, kind: MAIN_ALARM_KIND, alarmId, cycleId },
+        trigger: { kind: 'date', atMs: dueAtMs },
+      });
+      return id;
+    },
+    scheduleCheckIn: async ({ alarmId, cycleId, mainAlarmId, checkInAtMs }: Parameters<RefillCoordinatorDeps['scheduling']['scheduleCheckIn']>[0]) => {
+      calls.push(`check:${alarmId}`);
+      const id = `check-${cycleId}`;
+      if (options.corruptMainOnCheckIn === 'missing') {
+        queue.delete(mainAlarmId);
+      } else if (options.corruptMainOnCheckIn === 'foreign') {
+        queue.set(mainAlarmId, {
+          id: mainAlarmId, owned: null, trigger: { kind: 'unknown' },
+        });
+      }
+      queue.set(id, {
+        id,
+        owned: { owner: ALREADY_UP_OWNER, kind: CHECK_IN_KIND, alarmId, cycleId, mainAlarmId },
+        trigger: { kind: 'date', atMs: checkInAtMs + (options.corruptCheckInFor === alarmId ? 60_000 : 0) },
+      });
+      return id;
+    },
+    cancelScheduled: async (id: string) => {
+      calls.push(`cancel:${id}`);
+      queue.delete(id);
+    },
+    readQueue: async (): Promise<QueueInspection> => {
+      const entries = [...queue.values()];
+      return options.readQueue?.(entries) ?? { kind: 'known', entries };
+    },
+  };
   const deps: RefillCoordinatorDeps = {
     isSupported: options.isSupported ?? true,
     nowMs: () => NOW,
-    scheduling: {
-      scheduleMain: async ({ alarmId, cycleId }) => {
-        calls.push(`main:${alarmId}`);
-        if (options.failMain) {
-          throw new Error('os refused');
-        }
-        return `main-${cycleId}-${(sequence += 1)}`;
+    scheduling: withMainVerification(scheduling, async () => new Set(queue.keys()), {
+      orphans: {
+        load: async () => [...journal],
+        add: async (ids) => ids.forEach((id) => journal.add(id)),
+        remove: async (ids) => ids.forEach((id) => journal.delete(id)),
       },
-      scheduleCheckIn: async ({ cycleId }) => `check-${cycleId}`,
-      releaseProvisional: async () => undefined,
-      abandonProvisional: () => undefined,
-    },
+    }),
     cancellation: {
-      cancelScheduled: async (id) => void calls.push(`cancel:${id}`),
+      cancelScheduled: async (id) => {
+        calls.push(`cancel:${id}`);
+        if (id) queue.delete(id);
+      },
     },
     orphans: { add: async () => undefined },
     storage: {
@@ -113,7 +164,9 @@ function harness(options: Options = {}) {
     coordinator.refill(trigger, stored, en, (result) => {
       applied.push(result);
     });
-  return { calls, applied, run, stored: () => stored, coordinator };
+  return {
+    calls, applied, run, queue, journal, deps, stored: () => stored, coordinator,
+  };
 }
 
 test('startup may prompt for permission; foreground only refills when it is already granted', async () => {
@@ -292,4 +345,91 @@ test('a refill started in English applies a notice rebuilt in the language curre
   assert.match(shown.text, /[぀-ヿ一-龯]/);
   assert.equal(shown.code, english.code);
   assert.equal(shown.tone, english.tone);
+});
+
+test('62 occupied slots go to the two earliest mains across definitions', async () => {
+  const h = harness({ pendingCount: 62, stored: [{ ...alarm('later'), hour: 8 }, alarm('earlier')] });
+  await h.run();
+  assert.deepEqual(h.calls.filter((call) => /^(main|check):/.test(call)), [
+    'main:earlier', 'main:later',
+  ]);
+  assert.equal(h.queue.size, 64);
+  assert.deepEqual(h.stored().map(({ cycles }) => cycles.length), [1, 1]);
+  assert.equal(h.applied[0].notice?.tone, 'danger');
+  assert.equal(h.journal.size, 0);
+});
+
+test('63 occupied slots allow one main even when the OS accepts more than 64', async () => {
+  const h = harness({ pendingCount: 63, stored: [alarm('a')] });
+  await h.run();
+  assert.deepEqual(h.calls.filter((call) => /^(main|check):/.test(call)), ['main:a']);
+  assert.equal(h.queue.size, 64);
+  assert.equal(h.stored()[0].cycles.length, 1);
+  assert.equal(h.applied[0].notice?.tone, 'danger');
+
+  const add = harness({ pendingCount: 63, stored: [] });
+  const { scheduling, cancellation, orphans } = add.deps;
+  const filled = await withScheduledNotificationRollback(
+    (track) => fillAlarmDefinitionSchedule(
+      alarm('new'), NOW, scheduling, undefined, undefined, undefined, track,
+    ),
+    cancellation,
+    orphans,
+    scheduling,
+  );
+  assert.deepEqual(add.calls.filter((call) => /^(main|check):/.test(call)), ['main:new']);
+  assert.equal(add.queue.size, 64);
+  assert.equal(filled.scheduledCycles.length, 1);
+  assert.ok(filled.issues.some(({ kind }) => kind === 'main_schedule_failed'));
+  assert.equal(add.journal.size, 0);
+});
+
+test('a full or unreadable notification queue allows no new reservations', async () => {
+  for (const h of [
+    harness({ pendingCount: 64, stored: [alarm('a')] }),
+    harness({ readQueue: () => ({ kind: 'unknown' }), stored: [alarm('a')] }),
+  ]) {
+    await h.run();
+    assert.ok(!h.calls.some((call) => /^(main|check|cancel):/.test(call)));
+    assert.equal(h.applied[0].notice?.tone, 'danger');
+    assert.equal(h.stored()[0].cycles.length, 0);
+  }
+});
+
+test('final queue corruption rolls back new reservations while leaving foreign entries alone', async () => {
+  for (const corruptMainOnCheckIn of ['missing', 'foreign'] as const) {
+    const h = harness({
+      pendingCount: 2,
+      stored: [alarm('a'), alarm('b')],
+      corruptMainOnCheckIn,
+    });
+    await h.run();
+    assert.ok(h.queue.has('foreign-0') && h.queue.has('foreign-1'));
+    assert.equal(h.queue.size, corruptMainOnCheckIn === 'missing' ? 2 : 8);
+    assert.ok([...h.queue.values()].every(({ owned }) => owned === null));
+    assert.deepEqual(h.stored().map(({ cycles }) => cycles.length), [0, 0]);
+    assert.equal(h.applied[0].notice?.tone, 'danger');
+    assert.equal(h.journal.size, 0);
+  }
+});
+
+test('an off-schedule optional reservation is removed without rolling back verified mains', async () => {
+  const h = harness({
+    pendingCount: 60,
+    stored: [
+      { ...alarm('a'), repeat: makeAlarmRepeat('today', NOW) },
+      { ...alarm('b'), repeat: makeAlarmRepeat('today', NOW) },
+    ],
+    corruptCheckInFor: 'a',
+  });
+  await h.run();
+  const [a, b] = h.stored().map(({ cycles }) => cycles[0]);
+  assert.ok(a && b);
+  assert.ok(h.queue.has(a.mainAlarmId) && h.queue.has(b.mainAlarmId));
+  assert.equal(a.checkInNotificationId, undefined);
+  assert.ok(b.checkInNotificationId && h.queue.has(b.checkInNotificationId));
+  assert.equal(h.queue.size, 63);
+  assert.equal(h.calls.filter((call) => call.startsWith('cancel:')).length, 1);
+  assert.equal(h.applied[0].notice?.tone, 'warning');
+  assert.equal(h.journal.size, 0);
 });

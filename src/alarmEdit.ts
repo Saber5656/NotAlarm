@@ -1,3 +1,4 @@
+import { NOTIFICATION_QUEUE_CAPACITY } from './queueInspection';
 import type { AlarmSchedulingGateway } from './alarmOrchestrator';
 import { MIN_ARM_LEAD_MS, getCheckInAtMs } from './alarmPolicy';
 import {
@@ -13,7 +14,7 @@ import { RECOVERY_WINDOW_MS } from './missedAlarms';
 import { stampOccurrence, withTrustedOccurrenceMetadata } from './occurrenceIdentity';
 import { currentPlanningZone } from './planningZone';
 
-export const MAX_PENDING_NOTIFICATIONS = 64;
+export { NOTIFICATION_QUEUE_CAPACITY as MAX_PENDING_NOTIFICATIONS };
 
 export type PendingAlarmEditStage = 'scheduling' | 'replacing';
 
@@ -339,7 +340,7 @@ export async function editAlarmDefinition(
   // the optional check-ins wait until the old notifications have freed slots.
   // The count includes notifications this app does not own.
   const pendingCount = (await gateway.listScheduledIds()).size;
-  if (pendingCount + dueTimes.length > MAX_PENDING_NOTIFICATIONS) {
+  if (pendingCount + dueTimes.length > NOTIFICATION_QUEUE_CAPACITY) {
     throw new AlarmEditError('capacity', 'EDIT_CAPACITY', true);
   }
 
@@ -541,7 +542,7 @@ export async function editAlarmDefinition(
       await fail('CHECKIN_REGISTER_FAILED');
       continue;
     }
-    if (pending + 1 > MAX_PENDING_NOTIFICATIONS) {
+    if (pending + 1 > NOTIFICATION_QUEUE_CAPACITY) {
       await fail('CHECKIN_REGISTER_FAILED');
       continue;
     }
