@@ -97,9 +97,9 @@ interface StoredAlarm {
 - 「今日だけ」は保存した `dateKey`（元のローカル日付）に固定する。タイムゾーンが変わっても別の日付へ移さない。
 - `isDueTimeWallClockAligned` が、保存した `dueAtMs` を計画と同じ構築子でローカル日付の `HH:mm` へ直した値と比べ、ずれた周期を「別タイムゾーンで計画された」と判定する。DST で存在しない時刻は計画側と同じ位置になるため、ずれとは判定しない。
 - 計画時のタイムゾーン（IANA 名）を `already-up/planning-zone/v1` に保存する（`src/planningZone.ts`）。ずれの判定は保存値に依存せず、保存値は「タイムゾーンの変更に合わせて組み直した」旨の notice を選ぶためだけに使う。再照合が全件成功したときだけ更新する。
-- 手動の時刻変更: 壁時計とのずれ（タイムゾーン変更）は上記の判定で検出する。同じタイムゾーンでの手動変更は保存済み `dueAtMs` が絶対時刻のままなので判定では検出できない。代わりに iOS の予約を絶対 UTC の CALENDAR トリガーにし、OS キューから読み戻した絶対時刻と保存値を照合する（6.1）。実機で手動時計変更後に正しく鳴るかは**未確認**（DEVICE_TEST 16③）。
+- 手動の時刻変更: 壁時計とのずれ（タイムゾーン変更）は上記の判定で検出する。同じタイムゾーンでの手動変更は保存済み `dueAtMs` が絶対時刻のままなので判定では検出できない。代わりに iOS の予約を絶対 UTC の CALENDAR トリガーにし、OS キューから読み戻した絶対時刻と保存値を照合する（6.1）。実機で手動時計変更後に正しく鳴るかは**未確認**（[DEVICE_TEST.md](DEVICE_TEST.md) の項目 17③）。
 
-全て one-off `DATE` trigger とする。同じ recurring request を使わないのは、1周期だけを安全に cancel し、古い応答が将来周期へ波及することを防ぐためである。
+iOS は UTC の `CALENDAR`、Android は `DATE` の one-off trigger とする。同じ recurring request を使わないのは、1周期だけを安全に cancel し、古い応答が将来周期へ波及することを防ぐためである。
 
 ## 5. 通知予算
 
@@ -119,6 +119,7 @@ iOS は保留 local notification を直近64件まで保持する。AlreadyUp �
 | 起動時の読み込み | 未完了の停止処理を回復できた場合。`prepareNotifications()` で必要なら権限を求める |
 | `AppState` が `active` へ変化（読み込み完了後） | Web でない、別の補充が実行中でない、オンのアラームがある、`getPermissionsAsync()` が `granted`。権限 prompt は出さない（`prepareNotificationsIfGranted()`）。停止・オフの journal が残る definition は補充しない |
 | アプリ内の起床確認成功・100歩抑止・鳴動停止 | 対象 definition だけ補充する |
+| 追加・オン | 対象 definition の予約枠を作る |
 
 起動時と `active` 復帰時は同じ補充処理を使い、補充途中で保存に失敗した場合は今回予約した通知を取り消す（`withScheduledNotificationRollback`）。予約できなかった問題は `kind` と `alarmId` で識別し、前回の補充で報告していない問題がある場合だけ notice を出す（`reconcileReportedScheduleProblems`）。問題が解消すると記録から外し、再発時は再び通知する。各行の予約範囲表示（11章）が状態を示し続けるため、同じ notice を復帰のたびに繰り返さない。
 
@@ -169,7 +170,7 @@ main を必ず先に登録する。check-in の登録に失敗しても main を
 
 **iOS の予約と旧予約の移行**: SDK 57 の iOS は DATE 入力を相対秒の `UNTimeIntervalNotificationTrigger` に変換し、絶対時刻を読み戻せない。そこで iOS だけ文書化された CALENDAR 入力（`timezone: 'UTC'`、year〜second を全て明示、`repeats: false`）で予約する（`src/notificationTrigger.ts`、Android は DATE のまま）。時刻は秒単位で、早く鳴らさないため**秒へ切り上げ**て予約・照合する。読み戻した `dateComponents` / `timeZone`（`UTC` または `GMT`）は全項目の範囲と実在日を検査して絶対 ms にし、欠落・範囲外・別ゾーンの形は `unverifiable`（verified にしない）。旧ビルドが残した相対トリガーの自アプリ通知は `legacy` とし、権限があれば移行する: 空き確認（旧と新が共存するため +1 件、無ければ `capacity_full` で旧を残す）→ 同じ `cycleId` で新 main を予約し読み戻して確認 → 旧 ID を orphan に永続 → 関連付けを checkpoint（`cycleId` / `armedAtMs` / 歩数 / phase を保持）→ 旧 check-in・旧 main を正確な ID で cancel（自分の内容と確認できた場合のみ）→ 新 check-in を再予約。期限に達した・保存失敗・確認失敗のいずれでも旧予約を残す。
 
-**キューの照合は通知の内容で行う**（`src/queueInspection.ts`）: `kind` / `alarmId` / `cycleId` / check-in の `mainAlarmId` が保存値と一致する通知だけを「自分のもの」とする（`alarmId` は契約上 optional なので、明示的な不一致のみ除外）。同じ ID で内容が違う・読めない通知は foreign として触らず、その alarm を `unverified` にする。cancel も、キュー上の内容が自分のものと確認できた ID だけに行う（不在は完了扱い）。トリガー時刻は SDK 57（`expo-notifications` 57.0.23 のネイティブ serializer と型を確認）で、Android は `{ type: 'date', value: <epoch ms> }` として読めるため一致を確認し、不一致なら `unverified`。iOS は DATE 入力が `UNTimeIntervalNotificationTrigger`（予約時点の相対秒）に変換され `{ type: 'timeInterval', seconds }` としてしか読めず、絶対時刻を取得できないため、iOS では時刻は検証せず内容のみで verified とする。
+**キューの照合は通知の内容で行う**（`src/queueInspection.ts`）: `kind` / `alarmId` / `cycleId` / check-in の `mainAlarmId` が保存値と一致する通知だけを「自分のもの」とする（`alarmId` は契約上 optional なので、明示的な不一致のみ除外）。同じ ID で内容が違う・読めない通知は foreign として触らず、その alarm を `unverified` にする。cancel も、キュー上の内容が自分のものと確認できた ID だけに行う（不在は完了扱い）。トリガー時刻は SDK 57（`expo-notifications` 57.0.23 のネイティブ serializer と型を確認）で、Android は `{ type: 'date', value: <epoch ms> }` として読めるため一致を確認し、不一致なら `unverified`。iOS は現行の UTC CALENDAR の日時成分を検査する。旧 DATE の相対トリガーからは絶対時刻を取得できないため、上記の移行対象とする。
 
 **Rollback / 再入防止**: 実行中の照合は module で 1 つに共有し（`scheduleReconcileInFlight`）、同時の呼び出しは同じ結果を受け取る。再実行は冪等で、2 回目は何も予約しない。cancel は保存した ID のみを対象にし、OS キューにある無関係な ID は触らない。期限に達した周期は修復中も `nowMs()` で再確認し、鳴動経路に任せる。
 
@@ -185,7 +186,7 @@ main を必ず先に登録する。check-in の登録に失敗しても main を
 
 - foreground で最も近い未来周期だけを監視する。
 - 歩数 window（2026-10-05決定）は `startMs` から `dueAtMs` 未満までとする。`startMs = max(dueAtMs - 60分, armedAtMs, floorMs, 保存済み stepCountFromMs)` で、App は `getStepCountingStartMs(alarms, cycle)`（`src/stepWindow.ts`）で求めた時刻から数える。`floorMs` は他の周期（全設定）のうち、まだ保存されている `suppressed` かつ `confirmedAtMs < dueAtMs` の最新 `confirmedAtMs` である。別周期の停止に使った歩数や確認済みの時間帯を再利用しない（例: 06:30 と 07:00 の設定）。
-- 床の永続化: 停止済み周期は期限を過ぎると起動時・前面復帰時の補充で整理され、`floorMs` から消える。そのため周期を `suppressed` で保存する同じ mutation（`saveStoredAlarm` → `replaceStoredCycle` → `applySuppressionStepFloor`）で、他の `armed` / `step_candidate` 周期（全設定）のうち `dueAtMs - 60分 < confirmedAtMs < dueAtMs` のものへ `stepCountFromMs = confirmedAtMs`、`stepCount = 0` を書き込む。既に `confirmedAtMs` 以降の `stepCountFromMs` を持つ周期は変更しない。停止後に予約された周期は `armedAtMs` が停止時刻より後になる。例: 06:30・06:40・07:00 の毎日設定で、06:00〜06:10 の100歩が 06:30 を 06:10 に停止した場合、06:30 が整理された後も 07:00 は 06:10 から数える。
+- 床の永続化: 停止済み周期は保持期間を過ぎ、通知解除が完了すると起動時・前面復帰時の補充で整理され、`floorMs` から消える。そのため周期を `suppressed` で保存する同じ mutation（`saveStoredAlarm` → `replaceStoredCycle` → `applySuppressionStepFloor`）で、他の `armed` / `step_candidate` 周期（全設定）のうち `dueAtMs - 60分 < confirmedAtMs < dueAtMs` のものへ `stepCountFromMs = confirmedAtMs`、`stepCount = 0` を書き込む。既に `confirmedAtMs` 以降の `stepCountFromMs` を持つ周期は変更しない。停止後に予約された周期は `armedAtMs` が停止時刻より後になる。例: 06:30・06:40・07:00 の毎日設定で、06:00〜06:10 の100歩が 06:30 を 06:10 に停止した場合、06:30 が整理された後も 07:00 は 06:10 から数える。
 - 数えるのは、アプリを画面に表示している間に `watchStepCount` で観測した歩数と、同じ window で保存済みの歩数だけとする（2026-10-05決定）。window 開始前と、アプリが背面にある間（`AppState` が `background`）は Pedometer を購読せず、数えない（`shouldWatchSteps`）。window 中は保存済みの window 歩数を起点に即時に1回評価してから `watchStepCount` の増分を加える。
 - iOS の歩数履歴（`getStepCountAsync`）は合算しない。アプリを閉じたまま、または画面をロックしたまま歩いてから再び寝た場合（例: トイレ）に意図せず止めないためで、`NSMotionUsageDescription`（アプリを開いている間の歩数）とも一致する。expo-sensors の iOS 実装は前面復帰時に購読開始時刻から更新を再開し、背面中の歩数も含めるため、背面へ移った時点で購読を外し、前面へ戻ったら保存済み歩数から新しく購読する。
 - 99歩以下は main を変更しない。
@@ -319,7 +320,7 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
   | `none`（オンだが未来の監視周期がない） | `予約がありません`（警告色） |
   | `scheduled`（`isRunningLow = false`） | `{最後の周期の日付}まで予約済み`（例: `10/7(水)まで予約済み`） |
   | `scheduled`（`isRunningLow = true`。`today` 以外で残り1周期以下） | `{日付}まで予約済み・アプリを開くと先の分を予約します`（警告色） |
-  | 上と同じで、直近の補充に失敗（5章。`getScheduleCoverageLine` の `refillFailed`） | `{日付}まで予約済み・先の分を予約できませんでした`（警告色）。アプリを開いていても補充できないため、開くよう促さない |
+  | 未来の予約があり（残り2周期以上を含む）、直近の補充に失敗（5章。`getScheduleCoverageLine` の `refillFailed`） | `{日付}まで予約済み・先の分を予約できませんでした`（警告色）。アプリを開いていても補充できないため、開くよう促さない |
 
   日付は次回アラーム card と同じ `M/D(曜)` 形式とする。通知配送の警告中（11.1）は、オンの各行で予約範囲の代わりに配送できない理由を同じ警告色で表示する。
 - メイン画面は通常文字サイズでは外側を `View` として viewport 内に固定し、ページ全体をスクロールさせない。アラーム一覧だけを独立した `ScrollView` とし、件数が増えた場合もヘッダー、次回アラーム、追加導線、一覧panelの丸い下端をviewport内へ固定する。
@@ -338,7 +339,7 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
 
 ### 11.1 通知配送状態
 
-アプリが画面に表示されていない間（閉じている・画面ロック・ほかのアプリが前面。background / terminated）にアラームを鳴らせるのは OS の local notification だけであるため、通知権限から配送状態 `NotificationDeliveryState` を判定し（`src/notificationDelivery.ts`）、鳴らない可能性がある間は「設定済み」に見える表示をしない。判定できない場合は `unknown` とし、`ok` とみなさない。
+アプリが画面に表示されていない間（閉じている・画面ロック・ほかのアプリが前面。background / terminated）にアラームを鳴らせるのは OS の local notification だけであるため、通知権限と対応する Android のメインチャンネル設定から配送状態 `NotificationDeliveryState` を判定し（`src/notificationDelivery.ts`）、鳴らない可能性がある間は「設定済み」に見える表示をしない。判定できない場合は `unknown` とし、`ok` とみなさない。
 
 | `getPermissionsAsync()` の結果 | 状態 |
 |---|---|
@@ -346,9 +347,11 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
 | iOS `status` 0（NOT_DETERMINED）/ 1（DENIED） | `off` |
 | iOS `status` 3（PROVISIONAL。通知センターへ静かに配送） | `silent` |
 | iOS `status` 2（AUTHORIZED）/ 4（EPHEMERAL）かつ `allowsSound === false` | `silent` |
-| iOS `status` 2 / 4（上記以外） | `ok` |
+| iOS `status` 2 / 4 かつ `allowsSound === true` | `ok` |
+| iOS で通知が許可されていても音の設定が欠落・不明な場合、または前回 `ok` だった設定の再確認中 | `unknown` |
 | iOS `status` がそれ以外の値 | `unknown` |
-| `ios` なし（Android） | `granted` なら `ok`、それ以外は `off` |
+| Android | 未許可は `off`。許可済みで API 26 未満は `ok`。API レベルが不明なら `unknown` |
+| Android API 26 以上（許可済み） | メインのアラームチャンネルの重要度なしは `off`、低重要度または音なしは `silent`、設定を取得・判別できなければ `unknown`。既定以上の重要度で音があれば `ok` |
 | 取得時の例外 | `unknown` |
 
 確認のライフサイクル:
@@ -376,6 +379,8 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
 - 通知なしで鳴らせるのは端末内ループ音だけであり、ループ音は期限の時点でアプリが画面に表示されている間にしか鳴り始められない（`ringing` への移行と再生開始は JS の1秒 tick で行うため、アプリを閉じている・画面ロック中・ほかのアプリが前面の間は鳴り始めない。11.2）。一度鳴り始めたループ音は `setAudioModeAsync({ shouldPlayInBackground: true })` により background でも継続する設定とする。`expo-audio` config plugin の `enableBackgroundPlayback`（UIBackgroundModes への `audio` 追加）は prebuild / development build でのみ反映され、App Store 版 Expo Go では Expo Go 本体の Info.plist に依存する（Expo Go 57.0.9 の bundle は UIBackgroundModes に `audio` を含む）。画面ロック・アプリ切替の後も鳴り続けるかは Expo Go 実機で未確認（BED-08）。そのため `off` / `silent` の文言は「アプリを画面に表示したままにしていないと」鳴らない（音が出ない）、行は「アプリ表示中のみ」とし、「アプリを閉じていると」に限定しない。表示中は鳴るため、常に鳴らないとも表示しない。
 - 鳴動中は鳴動 card を優先し、各行の警告だけを表示する。
 - 配送状態はアラーム周期の状態を変更しない。`off` でも予約・保存済み周期を解除しない。
+
+センサー警告の小さい文字は、fallback の配色を検証する `tests/homeContrast.test.ts` の 4.5:1 基準と区別する。2026-12-14 の監査で native Liquid Glass のコントラスト上限は 2.85:1 以下と報告された。実機での背景別の再測定は [DEVICE_TEST.md](DEVICE_TEST.md) を参照。
 
 ### 11.2 就寝時の表示と画面スリープ防止（2026-10-05決定）
 
@@ -411,7 +416,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | `silent` | 画面ロック・アプリを閉じると音が出ません | 画面を点けたままにできませんでした。画面が消えるとアラームの音が出ないため、端末の自動ロックをオフにしてください。 |
 | `unknown` / 未確認（`null`） | 画面ロック・アプリを閉じると鳴るか確認できません | 画面を点けたままにできませんでした。画面が消えるとアラームが鳴るか確認できないため、端末の自動ロックをオフにしてください。 |
 
-- 配置: footer は `ScreenFrame`（通常は固定レイアウト、`fontScale > 1.3` では画面全体がスクロール）の外に置き、`SafeAreaView` の最下部（下端の safe area の上）に flex の兄弟要素として固定する。スクロール位置・文字サイズ・画面高（iPhone SE の667pt を含む）にかかわらず初期表示で見える。絶対配置で重ねず、footer の高さはコンテンツ領域から差し引かれるため、操作要素を覆わない。通常は `flex: 1` の一覧 panel が縮み（一覧は内部スクロールで全件に到達できる）、`fontScale > 1.3` では footer より上のスクロール領域が縮む。幅は `screen` と同じ最大620pt・左右16pt。
+- 配置: footer は `ScreenFrame`（通常は固定レイアウト、`fontScale > 1.3` では画面全体がスクロール）の外に置き、`SafeAreaView` の最下部（下端の safe area の上）に flex の兄弟要素として固定する。スクロール位置に依存しない配置だが、2026-12-14 の監査で iPhone SE の最大文字サイズで就寝案内が見切れた（[DEVICE_TEST.md](DEVICE_TEST.md)）。絶対配置で重ねず、footer の高さはコンテンツ領域から差し引かれるため、操作要素を覆わない。通常は `flex: 1` の一覧 panel が縮み（一覧は内部スクロールで全件に到達できる）、`fontScale > 1.3` では footer より上のスクロール領域が縮む。幅は `screen` と同じ最大620pt・左右16pt。
 - footer 全体を1つの accessibility 要素とし、2行をつないだ label を読み上げる。`allowFontScaling` を有効にし、`maxFontSizeMultiplier` は2とする（固定表示のため、最大の文字サイズでもスクロール領域を大きく残す）。幅が足りない場合は省略せず折り返す。
 - 背景写真の上に自前の backdrop（`rgba(6, 21, 45, 0.86)`、角丸12pt）を敷き、文字は `#FFFFFF` / `#C5CDD8` とする。写真が白・黒のどちらでも 4.5:1 以上のコントラストを保つことを unit test で確認する（`BEDSIDE_FOOTER_COLORS`）。
 
@@ -502,11 +507,11 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 
 - 追加ボタン（＋）、設定（⋯）、閉じる（×）など文字の無い操作は `accessibilityLabel` をカタログから設定する。主要な Pressable は `accessibilityRole="button"` で、停止・追加・確認は `disabled` / `busy` を伝える。追加が無効のときは理由（曜日未選択・直前すぎる時刻など）を `accessibilityHint` にも載せる。
 - 警告は色だけに頼らない。一覧の予約状況が警告のとき「⚠」を付け、読み上げは「注意: …」/ "Warning: …" を先頭に付ける。状態通知は既存の記号と live region、オン/オフ・終了は文字で表示する。
-- 追加 sheet は `accessibilityViewIsModal`、見出し（header ロール）を持ち、開いたとき見出しへフォーカスを送る。設定 sheet も modal と header を持つ。フォームは内部スクロールし、追加ボタンはスクロール外のフッターに固定して小さい画面・最大文字でも届く。
+- 追加 sheet は `accessibilityViewIsModal`、見出し（header ロール）を持ち、開いたとき見出しへフォーカスを送る。設定 sheet も modal と header を持つ。フォームは内部スクロールし、追加ボタンはスクロール外のフッターに固定する。最大文字サイズでの操作には監査で指摘された課題が残る（[DEVICE_TEST.md](DEVICE_TEST.md)）。
 - 最大文字サイズ・英語の長い文でも、1行で切り詰めるのは「自動縮小する時刻・見出し」だけ（テストで固定）。警告カードの見出しと操作、歩数の進捗行は折り返す。小さい操作は 44pt 以上。
 - 鳴動時のフォーカスは既存どおり停止ボタンへ移り、ラベルは端末の時刻形式の時刻と鳴動中であることを含む（12時間設定なら「7:00 AM」）。
 
-**検証の範囲。** `tests/i18n.test.ts`（言語決定、ja/en の鍵・引数の一致、日英の混入、Intl 整形、12/24 時間、プレーン文のエラー）、`tests/accessibility.test.ts`（JSX の構造確認）、既存の純関数テスト（ja を明示）。VoiceOver / TalkBack の読み上げ、実機の英語表示の折り返し、実機での言語・12/24 切替は**未確認**（`docs/DEVICE_TEST.md` 17）。
+**検証の範囲。** `tests/i18n.test.ts`（言語決定、ja/en の鍵・引数の一致、日英の混入、Intl 整形、12/24 時間、プレーン文のエラー）、`tests/accessibility.test.ts`（JSX の構造確認）、既存の純関数テスト（ja を明示）。VoiceOver / TalkBack の読み上げ、実機の英語表示の折り返し、実機での言語・12/24 切替は**未確認**（`docs/DEVICE_TEST.md` 19）。
 
 **統合済みの機能（2026-10-15、main 9a9afd7 に再統合）。** #15 編集（composer の編集モード、編集ボタン、編集ジャーナルの失敗）、#25 日の出・日の入り設定（地域名、状態文、選択マーカー）、#30 今回だけスキップ（ボタン・確認・通知・警告）の文言とアクセシビリティ名を ja/en カタログへ移した。編集の失敗は `AlarmEditError.catalogCode`（`src/errorCatalog.ts` のコード）で表し、表示時に現在の言語で引く（暫定の `src/i18n/appError.ts` は廃止し、カタログを両言語の正本にした）。`circadianTheme` の位相計算は main のまま（位相ラベルは未使用のため削除）。
 
@@ -523,11 +528,10 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | アプリを閉じる / 画面ロック（Expo Go） | main 通知の通知音1回だけ。ループ音・歩数確認なし。就寝時はアプリを画面に表示したまま充電する手順とし、表示中は鳴動中・24時間以内の監視周期がある間だけ画面を消さない（11.2）。手動ロック・アプリ切替は防げない |
 | 通知権限拒否 | 新規アラームを追加しない。既存のオンのアラームは解除せず、summary を閉じられない警告へ置き換え、各行に通知オフを表示する（11.1） |
 | 通知音オフ / provisional | 予約は維持し、`silent` 警告を表示する（11.1） |
-| 消音スイッチ / 音量 / Focus / Android の channel 単位の音設定 | 検出しない。`ok` 表示でも鳴動保証はない |
+| 正確な時刻での配送 / 消音スイッチ / 音量 / Focus | 検出しない。`ok` 表示でも鳴動保証はない |
 | check-in 登録失敗 | main を残し警告 |
 | main 登録失敗 | 周期を保存しない |
 | cancel 未確認 | `suppressed` にしない |
-| Focus / 消音 / 音量 | 鳴動保証なし。release gate で扱う |
 | app terminated 時の action | JS handler 不実行の可能性。main が残る安全側 failure |
 | 3周期を越える未起動 | 追加周期が補充されない |
 | production app identity 未確定 | `app.alreadyup.prototype` を維持し、人間承認なしに app identity を変更しない |
@@ -576,7 +580,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | EDT-05 | 途中で終了（`scheduling` / `replacing`） | 起動時に新 ID だけ取り消して旧維持 / 新周期を保存して残りの旧 ID を取り消す |
 | EDT-06 | オフのアラーム / `today` の編集 | 通知を触らず保存 / 元の日付を保持し、過ぎていれば拒否 |
 | UI-11 | alarm toggle完全成功 / 部分予約失敗 / 例外失敗 | 完全成功時はbannerなし、部分予約失敗時はwarning、例外失敗時はdanger noticeを表示する |
-| NTF-01 | iOS 未決定・拒否 / provisional / 許可＋音オフ / 許可 / 未知の status / 結果なし | `off` / `silent` / `silent` / `ok` / `unknown` / `unknown` |
+| NTF-01 | iOS 未決定・拒否 / provisional / 許可＋音オフ / 許可＋音オン / 未知の status / 結果なし | `off` / `silent` / `silent` / `ok` / `unknown` / `unknown` |
 | NTF-02 | `ok` 以外でオンのアラームあり | 閉じられない警告 card と各行の警告を表示し、「次のアラーム」「…まで予約済み」を表示しない |
 | NTF-03 | オフのアラームだけ、アラームなし、または未確認（`null`） | 警告しない |
 | NTF-04 | 設定アプリで通知をオフにしてアプリへ戻る / オンに戻して戻る | `active` で再確認し、警告を表示 / 通常表示へ戻す（実機確認が必要） |
@@ -584,7 +588,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | SCH-02 | 通知からの停止だけで2周期進めた後にアプリへ戻る（権限あり） | `active` で先3周期まで補充し、行が「…まで予約済み」に戻る（実機確認が必要） |
 | SCH-03 | 権限なしでアプリへ戻る | 補充も権限 prompt も行わない |
 | SCH-04 | 同じ予約失敗が続く状態でアプリへ繰り返し戻る | notice は最初の1回だけ。解消後の再発は再通知する |
-| SCH-05 | 残り1周期の繰り返しアラームで、直近の補充が問題を報告した・停止 journal のため補充しなかった / 補充に成功した | `…まで予約済み・先の分を予約できませんでした` / `…まで予約済み・アプリを開くと先の分を予約します`。今回の補充の対象外だった definition は前回の結果を保つ（`recordRefillAttempt`） |
+| SCH-05 | 残り1〜2周期の繰り返しアラームで、直近の補充が問題を報告した・停止 journal のため補充しなかった / 補充に成功した | `…まで予約済み・先の分を予約できませんでした` / `…まで予約済み・アプリを開くと先の分を予約します`。今回の補充の対象外だった definition は前回の結果を保つ（`recordRefillAttempt`） |
 | SCH-06 | `today` / 毎日・平日・曜日指定の main 通知 | 本文に「アプリを開くと次回以降の予約を続けます。」を添えない / 添える（`repeats`） |
 | REC-01 | OS キューから main だけ消えた周期 | 同じ `cycleId` で main を再予約し、旧 check-in を cancel して新 main を指す check-in を作る |
 | REC-02 | check-in だけ消えた周期 | main は変更せず check-in だけ再予約。時刻を過ぎた check-in は作らない |

@@ -36,7 +36,7 @@
 | ALR-016 | P0 | 本番用アプリ識別子とストア素材を確定する | prototype 識別子のまま別アプリとして配布される |
 | ALR-017 | P2 | 実地点の日の出・日の入りを任意反映する | 固定時刻の空が地域・季節とずれる |
 
-### 現在の到達状況（2026-10-15 時点）
+### 統合時の到達状況（2026-10-15 時点）
 
 「すべて完了」ではない。残りは性質の違う 4 種類に分かれる。
 
@@ -44,7 +44,7 @@
 |---|---|---|
 | コード完了（自動テスト・typecheck・export 済み） | #13 予約照合、#15 編集、#16 画面上のスヌーズ（5 分 × 最大 3 回）、#19 リセット、#20 診断コード、#21 設定・データ削除、#22 国際化・アクセシビリティ（実装と自動/ブラウザ確認）、#23 controller 分割、#24 / #29 / #30 ほか | ALR-003 / 007〜011 / 013 / 015 / 017 など |
 | コード未実装（ネイティブ化の承認待ち） | Native #26〜#28: background/native での継続補充、ロック画面・通知 action からのスヌーズ、terminated 時の Watch action、AlarmKit 等 | ALR-001 / 002 / 010（background 部分） |
-| 物理端末で未検証 | 実機（Expo Go）での鳴動・編集・スヌーズ・再起動復旧・VoiceOver・Dynamic Type・位置情報・Watch。自動テストと `expo export` / `expo-doctor` は実機動作の証明ではない | ALR-004 / 005 / 006 / 008 / 013 ほか（`docs/DEVICE_TEST.md`） |
+| 物理端末での検証が残る | 実機（Expo Go）での鳴動・編集・スヌーズ・再起動復旧・VoiceOver・Dynamic Type・位置情報・Watch。自動テストと `expo export` / `expo-doctor` は実機動作の証明ではない | ALR-004 / 005 / 006 / 008 / 013 ほか（`docs/DEVICE_TEST.md`） |
 | ストア・所有者の決定待ち | 本番 bundle identifier / package / URL / アイコン・素材 / 署名。既存の Expo Go 実機テストの前提ではない。ストア提出可能とは言えない | ALR-016 |
 
 ---
@@ -69,9 +69,9 @@
 
 - owner 決定:「当面はアプリを画面に表示したまま充電して寝る運用を正式手順にし、監視中は画面を消さない。本番は自前ビルドへ移行」。
 - 理由: Expo Go 配布では、アプリを閉じる・画面がロックされるとアラームは main 通知の通知音1回だけになり、アプリ内のループ音と100歩の確認は動かない。
-- 実装済み: 鳴動中と、オンのアラームが24時間以内に監視周期を持つ間は、アプリ表示中に `expo-keep-awake` で画面を消さない（`src/bedsideMode.ts` の `shouldKeepScreenAwake`、docs/DESIGN.md 11.2）。メイン画面下部に「寝るときはアプリを画面に表示したまま充電してください」「画面ロック・アプリを閉じると通知音1回だけ・歩数確認なし」を、スクロールの外に固定して全画面サイズ・全文字サイズで常時表示し、追加フォームにも同じ案内を記載した。2行目と keep-awake 失敗時の警告は通知の配送状態に従い、通知・通知音がオフまたは確認できない間は通知音を約束しない（「…鳴りません」「…音が出ません」「…鳴るか確認できません」。`getBedsideGuidance`）。README に就寝時の手順を記載した。
+- 実装済み: 鳴動中と、オンのアラームが24時間以内に監視周期を持つ間は、アプリ表示中に `expo-keep-awake` で画面を消さない（`src/bedsideMode.ts` の `shouldKeepScreenAwake`、docs/DESIGN.md 11.2）。メイン画面下部に「寝るときはアプリを画面に表示したまま充電してください」「画面ロック・アプリを閉じると通知音1回だけ・歩数確認なし」を、スクロールの外に固定し、追加フォームにも同じ案内を記載した。2行目と keep-awake 失敗時の警告は通知の配送状態に従い、通知・通知音がオフまたは確認できない間は通知音を約束しない（「…鳴りません」「…音が出ません」「…鳴るか確認できません」。`getBedsideGuidance`）。README に就寝時の手順を記載した。
 - 配布方式（Expo Go）と native config は変更していない。
-- 未解決: これは本番の鳴動保証ではない。手動ロック、ほかのアプリへの切替、着信などの中断、充電忘れ、消音・Focus・音量は防げない。実機での keep-awake 動作（BED-05。dev server ではセッション中ずっと画面が点いたままになるため、`npx expo start --no-dev --minify` の production bundle で確認する）と iPhone SE を含む表示（BED-06）は未確認。本番リリースには、アプリを閉じていても鳴り続ける native alarm（AlarmKit / Critical Alerts / development build の検討を含む上記スコープ）が引き続き必須である。
+- 未解決: これは本番の鳴動保証ではない。手動ロック、ほかのアプリへの切替、着信などの中断、充電忘れ、消音・Focus・音量は防げない。実機での keep-awake 動作（BED-05。dev server ではセッション中ずっと画面が点いたままになるため、`npx expo start --no-dev --minify` の production bundle で確認する）は未確認。iPhone SE の表示（BED-06）では最大文字サイズで就寝案内が見切れたと監査で報告された（[DEVICE_TEST.md](DEVICE_TEST.md)）。本番リリースには、アプリを閉じていても鳴り続ける native alarm（AlarmKit / Critical Alerts / development build の検討を含む上記スコープ）が引き続き必須である。
 
 ### 受け入れ条件
 
@@ -129,8 +129,8 @@
 - メイン通知を OS へ登録し、ID を得た後だけ `armed` にする
 - 設定後の権限変更と通知設定変更を再検査する（foreground 復帰時の再検査は実装済み。background 中は検知できない）
 - 確認通知だけ失敗した場合と、メイン通知が失敗した場合を分ける
-- Android の通知 channel 単位の検出（実装済み・自動テスト済み・実機未確認）: API 26 以上ではメインのアラーム channel の重要度・音を読み、オフ/無音/不明を警告する。API 24/25 には channel が存在しないため channel API を呼ばず権限のみで判定する。`Platform.Version` が数値の整数でない場合は 'unknown'（警告）に倒し、旧版扱いにしない。iOS は従来どおり権限のみ。
-- 残り: 実機（Expo Go / development build、iOS / Android）での検証（Android の channel 判定は実機未確認）、通知を再びオンにした時点での OS pending 一覧との照合（予約枠の補充は、通知が許可された状態でアプリへ戻った時点で行う。ALR-008 / ALR-010 と関連）、消音スイッチ・音量・Focus の扱い（ALR-001）
+- Android の通知 channel 単位の検出（実装済み・自動テスト済み・実機未確認）: API 26 以上ではメインのアラーム channel の重要度・音を読み、オフ/無音/不明を警告する。API 24/25 には channel が存在しないため channel API を呼ばず権限のみで判定する。`Platform.Version` が数値の整数でない場合は 'unknown'（警告）に倒し、旧版扱いにしない。iOS は権限と通知音の設定で判定し、channel API は使わない。
+- 残り: 実機（Expo Go / development build、iOS / Android）での検証（Android の channel 判定は実機未確認）、通知を再びオンにした時点での OS pending 一覧との照合（予約枠の補充は、通知が許可された状態でアプリへ戻った時点で行う。ALR-008 / ALR-010 と関連）、正確な時刻での配送の確認と、消音スイッチ・音量・Focus の扱い（ALR-001）
 
 ### 受け入れ条件
 
@@ -147,12 +147,12 @@
 
 ### 背景
 
-現開発環境には Xcode、CocoaPods、iOS Simulator、接続実機ツールがなく、iPhone / Apple Watch の native E2E を実行できていない。
+当初の環境には Xcode、CocoaPods、iOS Simulator、接続実機ツールがなかった。2026-12-14 の監査時点では Xcode 27.2 と CocoaPods 1.17.0 が利用できた。iPhone / Apple Watch の native E2E は未実施。Expo Go での観察結果と残る試験は [DEVICE_TEST.md](DEVICE_TEST.md) を参照。
 
 ### スコープ
 
-- 対応 Xcode と CocoaPods を用意する
-- Expo development build を作成する
+- 候補検証時に Xcode と CocoaPods のバージョンを記録する
+- 別途承認後に Expo development build を作成する
 - iPhone と Apple Watch のペアを準備する
 - 通知カテゴリ、action、Pedometer、永続化を端末上で検証する
 - 検証ログ、OS / WatchOS / 端末モデルを記録する
@@ -353,7 +353,7 @@ Expo Pedometer の live update は foreground 向けであり、iPhone ロック
 
 暫定対策のみ。本番リリース前の native/background 再予約は引き続き必須である。
 
-- 起動時に加え、アプリが前面に戻るたび（`AppState` が `active`）に予約枠を3周期まで補充する。通知が許可されている場合だけ行い、権限 prompt は出さない。停止・オフの処理が終わっていないアラームは補充しない。同じ予約失敗は1回だけ notice する（[DESIGN.md 5章](DESIGN.md)）。
+- 起動時に加え、アプリが前面に戻るたび（`AppState` が `active`）に予約枠を3周期まで補充する。通知が許可されている場合だけ行い、権限 prompt は出さない。停止・オフの処理が終わっていないアラームは補充しない。同じ予約失敗は1回だけ notice する。アプリ内の抑止・停止の後や、追加・オンの操作でも対象アラームの予約枠を補う（[DESIGN.md 5章](DESIGN.md)）。
 - 一覧の各行に「10/7(水)まで予約済み」と予約の終わりを表示する。繰り返しアラームが残り1周期になると「…まで予約済み・アプリを開くと先の分を予約します」、未来の予約がないと「予約がありません」を警告色で表示する（`describeScheduleCoverage`、`tests/scheduleCoverage.test.ts`）。
 - そのアラームの直近の補充が予約に失敗した・停止処理が終わっていないため補充しなかった場合は、アプリを開いていても補充できないため「…まで予約済み・先の分を予約できませんでした」と表示する（`recordRefillAttempt`、`getScheduleCoverageLine` の `refillFailed`）。
 - 繰り返しアラームの main 通知の本文に「アプリを開くと次回以降の予約を続けます。」を添えた。「今日だけ」には添えない（`getMainAlarmNotificationBody`）。
