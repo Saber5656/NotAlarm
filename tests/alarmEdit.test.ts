@@ -1414,6 +1414,7 @@ describe('PR40 review fixes', () => {
     const h = harness([a1]);
     const [old] = a1.cycles;
     const replacement = cycle('a1', 7);
+    h.scheduled.add(replacement.mainAlarmId);
     const entry: PendingAlarmEdit = {
       alarmId: 'a1',
       stage: 'replacing',
