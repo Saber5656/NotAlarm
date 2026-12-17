@@ -26,6 +26,8 @@ export function useNotificationDelivery(
 
     // Only the latest check may update the state when checks overlap.
     const check = ++deliveryCheckRef.current;
+    // An earlier positive check may have been revoked in Settings.
+    setNotificationDelivery((state) => state === 'ok' ? 'unknown' : state);
     const next = await readNotificationDelivery();
     if (check === deliveryCheckRef.current) {
       setNotificationDelivery(next);

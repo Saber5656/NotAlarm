@@ -1,9 +1,8 @@
 import type { Messages } from './i18n/messages';
 
 /**
- * Whether a scheduled local notification can wake the user while the app is
- * not in the foreground. Only 'ok' means the OS will play the alarm sound;
- * every other state (including one that could not be read) must be shown.
+ * Sound settings only. Even an affirmative permission cannot establish
+ * exact-alarm access, actual delivery, device volume or Focus behavior.
  */
 export type NotificationDeliveryState = 'ok' | 'off' | 'silent' | 'unknown';
 
@@ -54,7 +53,7 @@ export function assessNotificationDelivery(
       return 'silent';
     case IOS_AUTHORIZED:
     case IOS_EPHEMERAL:
-      return ios.allowsSound === false ? 'silent' : 'ok';
+      return ios.allowsSound === true ? 'ok' : ios.allowsSound === false ? 'silent' : 'unknown';
     default:
       return 'unknown';
   }
@@ -124,7 +123,11 @@ export async function resolveNotificationDelivery(
   readers: NotificationDeliveryReaders,
 ): Promise<NotificationDeliveryState> {
   try {
-    const permission = assessNotificationDelivery(await readers.getPermissions());
+    const snapshot = await readers.getPermissions();
+    const permission = assessNotificationDelivery(snapshot);
+    if (readers.platform === 'ios' && !snapshot?.ios && permission === 'ok') {
+      return 'unknown';
+    }
     if (permission !== 'ok' || readers.platform !== 'android') {
       return permission;
     }

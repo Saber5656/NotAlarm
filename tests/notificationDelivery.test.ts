@@ -61,15 +61,15 @@ describe('assessNotificationDelivery', () => {
     );
   });
 
-  test('iOS authorized with sound on or not reported is ok', () => {
+  test('iOS authorization requires affirmative sound information to report ok', () => {
     assert.equal(assessNotificationDelivery(ios(AUTHORIZED)), 'ok');
     assert.equal(
       assessNotificationDelivery(ios(AUTHORIZED, { allowsSound: null })),
-      'ok',
+      'unknown',
     );
     assert.equal(
       assessNotificationDelivery({ granted: true, ios: { status: AUTHORIZED } }),
-      'ok',
+      'unknown',
     );
   });
 
@@ -80,8 +80,9 @@ describe('assessNotificationDelivery', () => {
     );
   });
 
-  test('iOS ephemeral is ok unless sound is off', () => {
+  test('iOS ephemeral requires affirmative sound information', () => {
     assert.equal(assessNotificationDelivery(ios(EPHEMERAL)), 'ok');
+    assert.equal(assessNotificationDelivery(ios(EPHEMERAL, { allowsSound: null })), 'unknown');
     assert.equal(
       assessNotificationDelivery(ios(EPHEMERAL, { allowsSound: false })),
       'silent',
@@ -301,6 +302,13 @@ describe('resolveNotificationDelivery', () => {
     assert.equal(await resolveNotificationDelivery(a.deps), 'unknown');
     const b = base({ getPermissions: async () => { throw new Error('x'); } });
     assert.equal(await resolveNotificationDelivery(b.deps), 'unknown');
+  });
+
+  test('iOS never treats a missing sound snapshot as positive permission', async () => {
+    for (const granted of [true, false]) {
+      const { deps } = base({ platform: 'ios', getPermissions: async () => ({ granted }) });
+      assert.equal(await resolveNotificationDelivery(deps), granted ? 'unknown' : 'off');
+    }
   });
 
   test('ios keeps permission-only delivery and never reads channels', async () => {
