@@ -1,14 +1,11 @@
-import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
+import { createAlarmSoundPlayback } from './alarmSoundPlayback';
 import { createAlarmToneBytes } from './alarmTone';
 
 const ALARM_TONE_FILENAME = 'already-up-alarm-v1.wav';
-
-let activePlayer: AudioPlayer | null = null;
-let startPromise: Promise<void> | null = null;
-let lifecycleGeneration = 0;
 
 function ensureAlarmToneUri(): string {
   const file = new File(Paths.cache, ALARM_TONE_FILENAME);
@@ -19,56 +16,21 @@ function ensureAlarmToneUri(): string {
   return file.uri;
 }
 
+const playback = createAlarmSoundPlayback(
+  () => setAudioModeAsync({
+    interruptionMode: 'doNotMix',
+    playsInSilentMode: true,
+    shouldPlayInBackground: true,
+  }),
+  () => createAudioPlayer(ensureAlarmToneUri()),
+);
+
 export async function startForegroundAlarmSound(): Promise<void> {
-  if (Platform.OS === 'web' || activePlayer) {
-    return;
-  }
-
-  if (startPromise) {
-    return startPromise;
-  }
-
-  const generation = ++lifecycleGeneration;
-  const pendingStart = (async () => {
-    await setAudioModeAsync({
-      interruptionMode: 'doNotMix',
-      playsInSilentMode: true,
-      shouldPlayInBackground: true,
-    });
-
-    const player = createAudioPlayer(ensureAlarmToneUri());
-    if (generation !== lifecycleGeneration) {
-      player.release();
-      return;
-    }
-
-    player.loop = true;
-    player.volume = 1;
-    activePlayer = player;
-    player.play();
-  })();
-
-  startPromise = pendingStart;
-  try {
-    await pendingStart;
-  } finally {
-    if (startPromise === pendingStart) {
-      startPromise = null;
-    }
+  if (Platform.OS !== 'web') {
+    return playback.start();
   }
 }
 
 export function stopForegroundAlarmSound(): void {
-  lifecycleGeneration += 1;
-  const player = activePlayer;
-  activePlayer = null;
-  if (!player) {
-    return;
-  }
-
-  try {
-    player.pause();
-  } finally {
-    player.release();
-  }
+  playback.stop();
 }
