@@ -237,7 +237,7 @@ export function useScheduleCoordination(input: {
   // own time. It never adds a snooze or touches the original due time.
   const recoverSnoozes = useCallback(async () => {
     if (Platform.OS === 'web') {
-      return;
+      return true;
     }
     try {
       const outcome = await snoozeService.recover();
@@ -245,9 +245,11 @@ export function useScheduleCoordination(input: {
       if (recoveryCode) {
         setNotice(noticeFromCodeIn(messagesNow(), recoveryCode));
       }
+      return recoveryCode === null;
     } catch {
       // Overdue handling below still rings or marks the snooze as missed.
       setNotice(noticeFromCodeIn(messagesNow(), 'SNOOZE_RECOVERY_FAILED'));
+      return false;
     }
   }, []);
 

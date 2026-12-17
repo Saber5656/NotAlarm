@@ -10,6 +10,7 @@ import { AppError, type ErrorCode, errorCodeOf } from '../errorCatalog';
 import type { SuppressionWarningKind } from '../homeStatus';
 import { describeErrorIn, noticeFromCodeIn } from '../i18n';
 import { localizedNotice } from '../i18n/localizedNotice';
+import { summarizeAlarmDiagnostics } from '../localAlarmDiagnostics';
 import type { ReconciledState } from '../reconcileGate';
 import { recoverPendingAlarmCancellations, recoverPendingAlarmEdits } from './platform/alarmServices';
 import { subscribeAppState } from './platform/appStateEdge';
@@ -38,7 +39,7 @@ export interface AlarmLifecycleInput {
   setIsLoaded(loaded: boolean): void;
   setIsComposerOpen(open: boolean): void;
   recordRefill(attempt: RefillAttempt): void;
-  recoverSnoozes(): Promise<void>;
+  recoverSnoozes(): Promise<boolean>;
   reconcileWithQueue(
     knownAlarms: StoredAlarmDefinition[],
     options?: { cancellationPending?: boolean },
@@ -75,11 +76,31 @@ export function useAlarmLifecycle({
     void enqueue(async () => {
       if (!mounted) return;
       let published = false;
+      // Opt in when starting Metro with EXPO_PUBLIC_ALARM_DIAGNOSTICS=1.
+      const diagnostics = typeof __DEV__ !== 'undefined' && __DEV__ &&
+        process.env.EXPO_PUBLIC_ALARM_DIAGNOSTICS === '1';
+      let journalRecovery: 'complete' | 'incomplete' | 'reset_pending' | 'failed' = 'failed';
+      let snoozeRecoveryComplete: boolean | undefined;
+      let diagnosticAlarms: StoredAlarmDefinition[] | undefined;
+      let queueSafeToRefill: boolean | undefined;
+      function reportDiagnostics() {
+        if (!diagnostics || !mounted) return;
+        console.info('Alarm diagnostics', summarizeAlarmDiagnostics(true, '1', {
+          native: Platform.OS !== 'web',
+          queueSafeToRefill,
+          journalRecovery,
+          snoozeRecoveryComplete,
+          alarms: diagnosticAlarms,
+          nowMs: Date.now(),
+        }));
+      }
+
       try {
         let cancellationRecoveryFailed = false;
         if (await storageReset.hasPendingReset()) {
           // An earlier reset stopped halfway: stay on the recovery card so the
           // user can finish it. Nothing is resumed automatically.
+          journalRecovery = 'reset_pending';
           throw new AppError('STORAGE_RESET_PENDING');
         }
         try {
@@ -118,13 +139,16 @@ export function useAlarmLifecycle({
             reconciled.state === 'ok' ? null : reconciled.state,
           );
         }
-        await recoverSnoozes();
+        snoozeRecoveryComplete = await recoverSnoozes();
         let restored = await markDueCyclesRinging(Date.now(), 'launch');
         if (!mounted) return;
         setCurrentAlarms(restored);
         setIsComposerOpen(false);
         setIsLoaded(true);
         published = true;
+        journalRecovery = cancellationRecoveryFailed || editRecoveryFailed || reconciled.state !== 'ok'
+          ? 'incomplete'
+          : 'complete';
 
         return async (isCurrent) => {
           if (!isCurrent() || !mounted || alarmsRef.current !== restored) return;
@@ -132,6 +156,7 @@ export function useAlarmLifecycle({
           // follows a fresh, verified reconciliation; otherwise it waits for the
           // next launch or return to the app.
           let safeToRefill = !cancellationRecoveryFailed && !editRecoveryFailed;
+          if (!safeToRefill) queueSafeToRefill = false;
           if (Platform.OS !== 'web' && safeToRefill) {
             // Compare with the OS queue before any refill adds new reservations.
             const before = alarmsRef.current;
@@ -142,6 +167,7 @@ export function useAlarmLifecycle({
               setCurrentAlarms(restored);
             }
             safeToRefill = state.safeToRefill;
+            queueSafeToRefill = safeToRefill;
           }
 
           if (
@@ -160,6 +186,8 @@ export function useAlarmLifecycle({
               }
             }
           }
+          diagnosticAlarms = alarmsRef.current;
+          reportDiagnostics();
         };
       } catch (error) {
         if (mounted) {
@@ -169,6 +197,7 @@ export function useAlarmLifecycle({
       } finally {
         if (mounted && !published) {
           setIsLoaded(true);
+          reportDiagnostics();
         }
       }
     }).catch((error: unknown) => {
