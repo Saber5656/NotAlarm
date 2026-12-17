@@ -547,7 +547,10 @@ export async function fillAlarmDefinitionSchedules(
           detachedCheckIns.push(cycle);
         } else {
           ownedIds.add(checkInNotificationId);
-          if (main !== 'present' || checkIn !== 'present') discardIds.add(checkInNotificationId);
+          if (main !== 'present' || checkIn !== 'present') {
+            discardIds.add(checkInNotificationId);
+            detachedCheckIns.push(cycle);
+          }
         }
         if (main === 'present' && checkIn !== 'present' && !reportedCheckIns.has(cycle)) {
           reportedCheckIns.add(cycle);
@@ -574,20 +577,17 @@ export async function fillAlarmDefinitionSchedules(
         throw new ReservationVerificationError(protectedIds);
       }
 
-      const unsettled = new Set<string>();
+      // A failed cancellation can leave a wrong-time check-in even when
+      // its main is valid. Journal every remaining discard before detaching.
       for (const { plan, cycle } of invalidReservations) {
-        const { alarmId, cycleId, dueAtMs, mainAlarmId, checkInNotificationId } = cycle;
-        if (discardIds.has(mainAlarmId)) unsettled.add(mainAlarmId);
-        if (checkInNotificationId && discardIds.has(checkInNotificationId)) {
-          unsettled.add(checkInNotificationId);
-        }
+        const { alarmId, cycleId, dueAtMs } = cycle;
         plan.definition.cycles = plan.definition.cycles.filter((stored) => stored !== cycle);
         plan.scheduledCycles = plan.scheduledCycles.filter((stored) => stored !== cycle);
         plan.issues.push({ kind: 'main_schedule_failed', alarmId, cycleId, dueAtMs, code: 'MAIN_PARTIAL' });
       }
-      if (unsettled.size > 0) {
+      if (discardIds.size > 0) {
         if (!track?.recordUnsettled) throw new ReservationVerificationError(protectedIds);
-        await track.recordUnsettled([...unsettled]);
+        await track.recordUnsettled([...discardIds]);
       }
       for (const cycle of detachedCheckIns) {
         delete cycle.checkInNotificationId;

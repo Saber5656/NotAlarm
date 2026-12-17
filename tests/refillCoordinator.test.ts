@@ -505,3 +505,23 @@ test('an off-schedule optional reservation is removed without rolling back verif
   assert.equal(h.applied[0].notice?.tone, 'warning');
   assert.equal(h.journal.size, 0);
 });
+
+test('an invalid check-in with failed cleanup is journaled separately from its valid main', async () => {
+  const h = harness({
+    stored: ['a', 'b'].map((id) => ({
+      ...alarm(id), repeat: makeAlarmRepeat('today', NOW),
+    })),
+    corruptCheckInFor: 'a',
+    failCheckInCleanup: true,
+  });
+  await h.run();
+  const [a, b] = h.stored().map(({ cycles }) => cycles[0]);
+  assert.ok(h.queue.has(a.mainAlarmId) && h.queue.has(b.mainAlarmId));
+  const orphan = [...h.queue.values()].find(({ owned }) =>
+    owned?.alarmId === 'a' && owned.kind === CHECK_IN_KIND);
+  assert.ok(orphan);
+  assert.equal(a.checkInNotificationId, undefined);
+  assert.deepEqual([...h.journal], [orphan.id]);
+  assert.ok(b.checkInNotificationId && h.queue.has(b.checkInNotificationId));
+  assert.equal(h.applied[0].notice?.tone, 'warning');
+});
