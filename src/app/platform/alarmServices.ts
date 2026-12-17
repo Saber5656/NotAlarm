@@ -147,20 +147,35 @@ export async function recoverPendingAlarmEdits(): Promise<void> {
 
 export async function recoverPendingAlarmCancellations(): Promise<void> {
   const pendingEntries = await loadPendingAlarmCancellations();
-  for (const pending of pendingEntries) {
-    await transactAlarmDefinitions((current, checkpoint) => {
-      if (!current.some((alarm) => alarm.id === pending.alarmId)) {
-        return current;
-      }
-      return cancelAlarmDefinitionWithCheckpoints({
-        alarms: current,
-        alarmId: pending.alarmId,
-        completion: pending.completion,
-        targetCycleIds: pending.cycleIds,
-        gateway: cancellationGateway,
-        checkpoint,
+  const failures: unknown[] = [];
+  for (const { alarmId } of pendingEntries) {
+    try {
+      await transactAlarmDefinitions(async (current, checkpoint) => {
+        const pending = (await loadPendingAlarmCancellations()).find(
+          (entry) => entry.alarmId === alarmId,
+        );
+        if (!pending) {
+          return current;
+        }
+        const next = current.some((alarm) => alarm.id === alarmId)
+          ? await cancelAlarmDefinitionWithCheckpoints({
+              alarms: current,
+              alarmId,
+              completion: pending.completion,
+              targetCycleIds: pending.cycleIds,
+              gateway: cancellationGateway,
+              recoveryNow: Date.now,
+              checkpoint,
+            })
+          : current;
+        await removePendingAlarmCancellation(alarmId);
+        return next;
       });
-    });
-    await removePendingAlarmCancellation(pending.alarmId);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) {
+    throw new AppError('CANCEL_RECOVERY_INCOMPLETE', failures);
   }
 }

@@ -1,24 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
-import { cancelAlarmDefinitionWithCheckpoints } from '../alarmCancellation';
 import { getSkippedRefillAttempt, type RefillAttempt } from '../alarmScheduling';
 import {
   type StoredAlarmDefinition,
-  loadPendingAlarmCancellations,
   markDueCyclesRinging,
-  removePendingAlarmCancellation,
-  transactAlarmDefinitions,
 } from '../alarmStorage';
 import { AppError, type ErrorCode, errorCodeOf } from '../errorCatalog';
 import type { SuppressionWarningKind } from '../homeStatus';
 import { describeErrorIn, noticeFromCodeIn } from '../i18n';
 import { localizedNotice } from '../i18n/localizedNotice';
 import type { ReconciledState } from '../reconcileGate';
-import { recoverPendingAlarmEdits } from './platform/alarmServices';
+import { recoverPendingAlarmCancellations, recoverPendingAlarmEdits } from './platform/alarmServices';
 import { subscribeAppState } from './platform/appStateEdge';
 import { reconcileSuppressions } from './platform/coordinators';
-import { cancellationGateway, storageReset } from './platform/gateways';
+import { storageReset } from './platform/gateways';
 import { createLifecycleQueue } from './core/lifecycleQueue';
 import type { ScheduleRefillTrigger } from './core/refillCoordinator';
 import type {
@@ -52,41 +48,6 @@ export interface AlarmLifecycleInput {
     knownAlarms: readonly StoredAlarmDefinition[],
   ): Promise<StoredAlarmDefinition[] | null>;
   refreshNotificationDelivery(): Promise<void>;
-}
-
-async function recoverPendingAlarmCancellations(): Promise<void> {
-  const pendingEntries = await loadPendingAlarmCancellations();
-  const failures: unknown[] = [];
-  for (const { alarmId } of pendingEntries) {
-    try {
-      await transactAlarmDefinitions(async (current, checkpoint) => {
-        const pending = (await loadPendingAlarmCancellations()).find(
-          (entry) => entry.alarmId === alarmId,
-        );
-        if (!pending) {
-          return current;
-        }
-        const next = current.some((alarm) => alarm.id === alarmId)
-          ? await cancelAlarmDefinitionWithCheckpoints({
-              alarms: current,
-              alarmId,
-              completion: pending.completion,
-              targetCycleIds: pending.cycleIds,
-              gateway: cancellationGateway,
-              recoveryNow: Date.now,
-              checkpoint,
-            })
-          : current;
-        await removePendingAlarmCancellation(alarmId);
-        return next;
-      });
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length > 0) {
-    throw new AppError('CANCEL_RECOVERY_INCOMPLETE', failures);
-  }
 }
 
 export function useAlarmLifecycle({
@@ -167,7 +128,7 @@ export function useAlarmLifecycle({
 
         return async (isCurrent) => {
           if (!isCurrent() || !mounted || alarmsRef.current !== restored) return;
-          // A refill adds reservations without reading the OS queue, so it only
+          // A refill adds reservations and must account for existing requests. It only
           // follows a fresh, verified reconciliation; otherwise it waits for the
           // next launch or return to the app.
           let safeToRefill = !cancellationRecoveryFailed && !editRecoveryFailed;

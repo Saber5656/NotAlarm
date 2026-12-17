@@ -825,3 +825,11 @@ test('no conflict markers remain in the app entry or its modules', () => {
     assert.doesNotMatch(read(name), /^(<<<<<<<|=======|>>>>>>>)/m, name);
   }
 });
+
+test('launch and resume share the guarded cancellation recovery service', () => {
+  const lifecycle = read(OWNER.lifecycle);
+  assert.doesNotMatch(lifecycle, /function recoverPendingAlarmCancellations/);
+  const service = read(OWNER.alarmServices).split('export async function recoverPendingAlarmCancellations')[1];
+  assert.match(service, /recoveryNow: Date.now/);
+  assert.match(service, /await loadPendingAlarmCancellations\(\)\)\.find/);
+});
