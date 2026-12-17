@@ -5,7 +5,13 @@ export interface ScheduledNotificationRollbackGateway {
   cancelScheduled(notificationId: string | undefined): Promise<void>;
 }
 
-export type TrackScheduledCycles = (cycles: readonly StoredAlarm[]) => void;
+export type TrackScheduledCycles = {
+  (cycles: readonly StoredAlarm[]): void;
+  /** IDs last observed absent or carrying someone else's payload. */
+  protectFromRollback?(ids: ReadonlySet<string>): void;
+  /** Durably retains discarded reservations whose cancellation is unconfirmed. */
+  recordUnsettled?(ids: string[]): Promise<void>;
+};
 
 export interface ScheduledNotificationRollbackFailure {
   notificationId: string;
@@ -118,21 +124,33 @@ export async function withScheduledNotificationRollback<T>(
   settlement?: ProvisionalSettlement,
 ): Promise<T> {
   const scheduledCycles: StoredAlarm[] = [];
+  let protectedIds: ReadonlySet<string> = new Set();
+  const unsettledIds = new Set<string>();
   const track: TrackScheduledCycles = (cycles) => {
     scheduledCycles.push(...cycles);
+  };
+  track.protectFromRollback = (ids) => {
+    protectedIds = ids;
+  };
+  track.recordUnsettled = async (ids) => {
+    if (!recorder) throw new ReservationVerificationError(protectedIds);
+    await recorder.add(ids);
+    ids.forEach((id) => unsettledIds.add(id));
   };
 
   try {
     const result = await operation(track);
     // The operation (and its definition checkpoint) completed: the cycles own
     // their ids now, so only these records are dropped.
-    await settlement?.releaseProvisional(mainIdsOf(scheduledCycles));
+    const mainIds = mainIdsOf(scheduledCycles);
+    await settlement?.releaseProvisional(mainIds.filter((id) => !unsettledIds.has(id)));
+    settlement?.abandonProvisional(mainIds.filter((id) => unsettledIds.has(id)));
     return result;
   } catch (error) {
     const failures = await rollbackScheduledCycles(
       scheduledCycles,
       gateway,
-      error instanceof ReservationVerificationError ? error.foreignIds : undefined,
+      error instanceof ReservationVerificationError ? error.foreignIds : protectedIds,
     );
     if (settlement) {
       const failed = new Set(failures.map((failure) => failure.notificationId));

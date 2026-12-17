@@ -73,6 +73,7 @@ export function useScheduleCoordination(input: {
   >({});
   const reportedQueueProblemsRef = useRef<ReadonlySet<string>>(new Set());
   const reportedScheduleProblemsRef = useRef<ReadonlySet<string>>(new Set());
+  const refillDangerSnapshots = useRef(new WeakSet<StoredAlarmDefinition[]>());
   // One coordinator per mounted app: it owns the refill single flight.
   const [refillCoordinator] = useState(createAlarmRefillCoordinator);
 
@@ -101,6 +102,9 @@ export function useScheduleCoordination(input: {
           );
           reportedScheduleProblemsRef.current = reconciled.reported;
           if (reconciled.hasNew && result.notice) {
+            if (result.notice.tone === 'danger' && result.alarms) {
+              refillDangerSnapshots.current.add(result.alarms);
+            }
             // The refill may finish after a locale change; rebuild against
             // the text current now.
             setNotice(
@@ -117,6 +121,7 @@ export function useScheduleCoordination(input: {
       knownAlarms: StoredAlarmDefinition[],
       options: { cancellationPending?: boolean; deferCheckIns?: boolean } = {},
     ): Promise<ReconciledState> => {
+      const preserveRefillDanger = refillDangerSnapshots.current.delete(knownAlarms);
       const result = await reconcileScheduleWithQueue(knownAlarms, options.deferCheckIns);
       const state = assessReconciledState(result, knownAlarms, options);
       if (!result || isObsoleteReconcileResult(result)) {
@@ -130,6 +135,9 @@ export function useScheduleCoordination(input: {
         },
         messagesNow(),
       );
+      if (preserveRefillDanger && summary.notice && summary.notice.tone !== 'danger') {
+        return state;
+      }
       const reconciled = reconcileReportedScheduleProblems(
         reportedQueueProblemsRef.current,
         summary.problemKeys,

@@ -846,3 +846,13 @@ test('startup and foreground defer optional repairs until refill reserves mains'
 test('the native scheduling gateway exposes queue inspection through main verification', () => {
   assert.match(read(OWNER.gateways), /withMainVerification\(\s*\{[\s\S]*?readQueue: readScheduledNotificationQueue/);
 });
+
+test('a published refill danger only suppresses lower tones on its own post-refill pass', () => {
+  const refill = blockIn(OWNER.schedule, 'const refillEnabledSchedules', 'const reconcileWithQueue');
+  const reconcile = blockIn(OWNER.schedule, 'const reconcileWithQueue', 'const clearQueueStatus');
+  assert.match(refill, /result\.notice\.tone === 'danger' && result\.alarms/);
+  assert.match(refill, /refillDangerSnapshots\.current\.add\(result\.alarms\)/);
+  assert.match(reconcile, /refillDangerSnapshots\.current\.delete\(knownAlarms\)/);
+  assert.match(reconcile, /if \(preserveRefillDanger && summary\.notice && summary\.notice\.tone !== 'danger'\)/);
+  assert.match(read(OWNER.lifecycle), /reconcileWithQueue\(next\)/);
+});

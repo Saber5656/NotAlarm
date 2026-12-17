@@ -50,6 +50,7 @@ interface Options {
   pendingCount?: number;
   readQueue?(entries: QueueEntry[]): QueueInspection;
   corruptCheckInFor?: string;
+  corruptMainFor?: string;
   corruptMainOnCheckIn?: 'missing' | 'foreign';
   isSupported?: boolean;
   stored?: StoredAlarmDefinition[];
@@ -59,6 +60,8 @@ interface Options {
   suppressionIntents?: string[] | Error;
   resetPending?: boolean;
   failMain?: boolean;
+  failCheckpoint?: boolean;
+  failCheckInCleanup?: boolean;
   prepare?: () => Promise<unknown>;
   mutate?: RefillCoordinatorDeps['storage']['mutate'];
 }
@@ -73,11 +76,13 @@ function harness(options: Options = {}) {
     queue.set(id, { id, owned: null, trigger: { kind: 'unknown' } });
   }
   const journal = new Set<string>();
+  const mainIds = new Map<string, string>();
   const scheduling = {
     scheduleMain: async ({ alarmId, cycleId, dueAtMs, identifier }: Parameters<RefillCoordinatorDeps['scheduling']['scheduleMain']>[0]) => {
       calls.push(`main:${alarmId}`);
       if (options.failMain) throw new Error('os refused');
       const id = identifier ?? `main-${++sequence}`;
+      mainIds.set(alarmId, id);
       queue.set(id, {
         id,
         owned: { owner: ALREADY_UP_OWNER, kind: MAIN_ALARM_KIND, alarmId, cycleId },
@@ -88,9 +93,10 @@ function harness(options: Options = {}) {
     scheduleCheckIn: async ({ alarmId, cycleId, mainAlarmId, checkInAtMs }: Parameters<RefillCoordinatorDeps['scheduling']['scheduleCheckIn']>[0]) => {
       calls.push(`check:${alarmId}`);
       const id = `check-${cycleId}`;
-      if (options.corruptMainOnCheckIn === 'missing') {
+      const corruptMain = !options.corruptMainFor || options.corruptMainFor === alarmId;
+      if (corruptMain && options.corruptMainOnCheckIn === 'missing') {
         queue.delete(mainAlarmId);
-      } else if (options.corruptMainOnCheckIn === 'foreign') {
+      } else if (corruptMain && options.corruptMainOnCheckIn === 'foreign') {
         queue.set(mainAlarmId, {
           id: mainAlarmId, owned: null, trigger: { kind: 'unknown' },
         });
@@ -104,6 +110,7 @@ function harness(options: Options = {}) {
     },
     cancelScheduled: async (id: string) => {
       calls.push(`cancel:${id}`);
+      if (options.failCheckInCleanup && id.startsWith('check-')) throw new Error('cancel failed');
       queue.delete(id);
     },
     readQueue: async (): Promise<QueueInspection> => {
@@ -127,13 +134,18 @@ function harness(options: Options = {}) {
         if (id) queue.delete(id);
       },
     },
-    orphans: { add: async () => undefined },
+    orphans: { add: async (ids) => ids.forEach((id) => journal.add(id)) },
     storage: {
       mutate:
         options.mutate ??
         (async (mutator) => {
           calls.push('mutate');
-          stored = stampStorageResult(await mutator(stored));
+          const next = await mutator(stored);
+          if (options.failCheckpoint) {
+            calls.push('checkpoint failed');
+            throw new Error('checkpoint failed');
+          }
+          stored = stampStorageResult(next);
           return stored;
         }),
     },
@@ -165,7 +177,7 @@ function harness(options: Options = {}) {
       applied.push(result);
     });
   return {
-    calls, applied, run, queue, journal, deps, stored: () => stored, coordinator,
+    calls, applied, run, queue, journal, mainIds, deps, stored: () => stored, coordinator,
   };
 }
 
@@ -396,13 +408,9 @@ test('a full or unreadable notification queue allows no new reservations', async
   }
 });
 
-test('final queue corruption rolls back new reservations while leaving foreign entries alone', async () => {
+test('final queue corruption leaves foreign entries alone when all new mains fail', async () => {
   for (const corruptMainOnCheckIn of ['missing', 'foreign'] as const) {
-    const h = harness({
-      pendingCount: 2,
-      stored: [alarm('a'), alarm('b')],
-      corruptMainOnCheckIn,
-    });
+    const h = harness({ pendingCount: 2, corruptMainOnCheckIn });
     await h.run();
     assert.ok(h.queue.has('foreign-0') && h.queue.has('foreign-1'));
     assert.equal(h.queue.size, corruptMainOnCheckIn === 'missing' ? 2 : 8);
@@ -411,6 +419,70 @@ test('final queue corruption rolls back new reservations while leaving foreign e
     assert.equal(h.applied[0].notice?.tone, 'danger');
     assert.equal(h.journal.size, 0);
   }
+});
+
+for (const corruption of ['missing', 'foreign'] as const) {
+  test(`final readback preserves a verified main beside a ${corruption} main`, async () => {
+    const h = harness({
+      stored: ['a', 'b'].map((id) => ({
+        ...alarm(id), repeat: makeAlarmRepeat('today', NOW),
+      })),
+      corruptMainFor: 'a',
+      corruptMainOnCheckIn: corruption,
+    });
+    await h.run();
+    const [a, b] = h.stored();
+    assert.equal(a.cycles.length, 0);
+    assert.equal(b.cycles.length, 1);
+    const [cycle] = b.cycles;
+    assert.equal(h.queue.get(cycle.mainAlarmId)?.owned?.alarmId, 'b');
+    assert.deepEqual(h.queue.get(cycle.mainAlarmId)?.trigger, {
+      kind: 'date', atMs: cycle.dueAtMs,
+    });
+    assert.ok(cycle.checkInNotificationId && h.queue.has(cycle.checkInNotificationId));
+    assert.equal(h.queue.size, corruption === 'missing' ? 2 : 3);
+    assert.ok(!h.calls.includes(`cancel:${h.mainIds.get('a')}`));
+    assert.equal(h.applied[0].notice?.tone, 'danger');
+    assert.deepEqual(h.applied[0].attempt.issues.map(({ alarmId, kind }) => [alarmId, kind]), [
+      ['a', 'main_schedule_failed'],
+    ]);
+    assert.equal(h.journal.size, 0);
+  });
+}
+
+test('checkpoint failure still rolls back verified reservations and leaves foreign entries alone', async () => {
+  const h = harness({
+    stored: ['a', 'b'].map((id) => ({
+      ...alarm(id), repeat: makeAlarmRepeat('today', NOW),
+    })),
+    corruptMainFor: 'a',
+    corruptMainOnCheckIn: 'foreign',
+    failCheckpoint: true,
+  });
+  await h.run();
+  assert.deepEqual(h.stored().map(({ cycles }) => cycles.length), [0, 0]);
+  assert.ok(h.calls.includes('checkpoint failed'));
+  assert.deepEqual([...h.queue.keys()], [h.mainIds.get('a')]);
+  assert.ok(h.calls.includes(`cancel:${h.mainIds.get('b')}`));
+  assert.ok(!h.calls.includes(`cancel:${h.mainIds.get('a')}`));
+  assert.equal(h.journal.size, 0);
+});
+
+test('failed check-in cleanup for a missing main stays journaled beside the saved valid main', async () => {
+  const h = harness({
+    stored: ['a', 'b'].map((id) => ({
+      ...alarm(id), repeat: makeAlarmRepeat('today', NOW),
+    })),
+    corruptMainFor: 'a',
+    corruptMainOnCheckIn: 'missing',
+    failCheckInCleanup: true,
+  });
+  await h.run();
+  assert.deepEqual(h.stored().map(({ cycles }) => cycles.length), [0, 1]);
+  const orphan = [...h.queue.values()].find(({ owned }) => owned?.alarmId === 'a');
+  assert.ok(orphan && orphan.owned?.kind === CHECK_IN_KIND);
+  assert.deepEqual([...h.journal], [orphan.id]);
+  assert.equal(h.applied[0].notice?.tone, 'danger');
 });
 
 test('an off-schedule optional reservation is removed without rolling back verified mains', async () => {

@@ -516,43 +516,81 @@ export async function fillAlarmDefinitionSchedules(
   if (gateway.readQueue && reservations.length > 0) {
     let queue = await readQueue();
     const cleanupAttempted = new Set<string>();
+    const reportedCheckIns = new Set<StoredAlarm>();
     while (true) {
-      const foreignIds = new Set<string>();
-      let invalidMain = false;
-      let needsReadback = false;
-      for (const { plan, cycle, checkInAtMs } of reservations) {
+      const protectedIds = new Set<string>();
+      const ownedIds = new Set<string>();
+      const discardIds = new Set<string>();
+      const invalidReservations: typeof reservations = [];
+      const detachedCheckIns: StoredAlarm[] = [];
+      for (const reservation of reservations) {
+        const { plan, cycle, checkInAtMs } = reservation;
         const { alarmId, cycleId, dueAtMs, mainAlarmId, checkInNotificationId } = cycle;
         const main = queue.match({
           id: mainAlarmId, kind: MAIN_ALARM_KIND, alarmId, cycleId, atMs: dueAtMs,
         });
-        if (main !== 'present') invalidMain = true;
-        if (main === 'foreign') foreignIds.add(mainAlarmId);
+        if (main === 'absent' || main === 'foreign') {
+          protectedIds.add(mainAlarmId);
+        } else {
+          ownedIds.add(mainAlarmId);
+          if (main !== 'present') discardIds.add(mainAlarmId);
+        }
+        if (main !== 'present') invalidReservations.push(reservation);
+
         if (!checkInNotificationId) continue;
         const checkIn = queue.match({
           id: checkInNotificationId, kind: CHECK_IN_KIND, alarmId, cycleId,
           mainAlarmId, atMs: checkInAtMs,
         });
-        if (checkIn === 'present') continue;
         if (checkIn === 'absent' || checkIn === 'foreign') {
-          delete cycle.checkInNotificationId;
+          protectedIds.add(checkInNotificationId);
+          detachedCheckIns.push(cycle);
+        } else {
+          ownedIds.add(checkInNotificationId);
+          if (main !== 'present' || checkIn !== 'present') discardIds.add(checkInNotificationId);
         }
-        if (cleanupAttempted.has(checkInNotificationId)) continue;
-        cleanupAttempted.add(checkInNotificationId);
-        reportCheckInFailure(plan, cycle, 'CHECKIN_PARTIAL');
-        if (checkIn !== 'absent' && checkIn !== 'foreign' && gateway.cancelScheduled) {
-          // Keep the exact id linked until readback confirms it is gone.
-          await gateway.cancelScheduled(checkInNotificationId).catch(() => undefined);
-          needsReadback = true;
+        if (main === 'present' && checkIn !== 'present' && !reportedCheckIns.has(cycle)) {
+          reportedCheckIns.add(cycle);
+          reportCheckInFailure(plan, cycle, 'CHECKIN_PARTIAL');
         }
+      }
+      for (const id of ownedIds) protectedIds.delete(id);
+      track?.protectFromRollback?.(protectedIds);
+
+      let needsReadback = false;
+      for (const id of discardIds) {
+        if (!gateway.cancelScheduled || cleanupAttempted.has(id)) continue;
+        cleanupAttempted.add(id);
+        await gateway.cancelScheduled(id).catch(() => undefined);
+        needsReadback = true;
       }
       if (needsReadback) {
         queue = await readQueue().catch(() => {
-          throw new ReservationVerificationError(foreignIds);
+          throw new ReservationVerificationError(protectedIds);
         });
         continue;
       }
-      if (invalidMain || !queue.hasRoomFor(0)) {
-        throw new ReservationVerificationError(foreignIds);
+      if (!queue.hasRoomFor(0)) {
+        throw new ReservationVerificationError(protectedIds);
+      }
+
+      const unsettled = new Set<string>();
+      for (const { plan, cycle } of invalidReservations) {
+        const { alarmId, cycleId, dueAtMs, mainAlarmId, checkInNotificationId } = cycle;
+        if (discardIds.has(mainAlarmId)) unsettled.add(mainAlarmId);
+        if (checkInNotificationId && discardIds.has(checkInNotificationId)) {
+          unsettled.add(checkInNotificationId);
+        }
+        plan.definition.cycles = plan.definition.cycles.filter((stored) => stored !== cycle);
+        plan.scheduledCycles = plan.scheduledCycles.filter((stored) => stored !== cycle);
+        plan.issues.push({ kind: 'main_schedule_failed', alarmId, cycleId, dueAtMs, code: 'MAIN_PARTIAL' });
+      }
+      if (unsettled.size > 0) {
+        if (!track?.recordUnsettled) throw new ReservationVerificationError(protectedIds);
+        await track.recordUnsettled([...unsettled]);
+      }
+      for (const cycle of detachedCheckIns) {
+        delete cycle.checkInNotificationId;
       }
       break;
     }
