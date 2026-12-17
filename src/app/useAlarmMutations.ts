@@ -119,23 +119,20 @@ export function useAlarmMutations({
     try {
       const createdAtMs = Date.now();
       const repeat = makeAlarmRepeat(repeatKind, createdAtMs, customWeekdays);
-      const nextAtMs = getNextAlarmTime(
-        createdAtMs,
-        selectedTime.getHours(),
-        selectedTime.getMinutes(),
-        repeat,
-      );
+      const hour = selectedTime.getHours();
+      const minute = selectedTime.getMinutes();
+      const nextAtMs = getNextAlarmTime(createdAtMs, hour, minute, repeat);
+      const timeError =
+        repeatKind === 'today' ? 'TIME_PAST_TODAY' : 'TIME_UNCOMPUTABLE';
       if (!nextAtMs || nextAtMs - createdAtMs < MIN_ARM_LEAD_MS) {
-        throw new AppError(
-          repeatKind === 'today' ? 'TIME_PAST_TODAY' : 'TIME_UNCOMPUTABLE',
-        );
+        throw new AppError(timeError);
       }
 
       await prepareNotifications();
       const definition: StoredAlarmDefinition = {
         id: makeAlarmId(),
-        hour: selectedTime.getHours(),
-        minute: selectedTime.getMinutes(),
+        hour,
+        minute,
         repeat,
         enabled: true,
         createdAtMs,
@@ -149,9 +146,16 @@ export function useAlarmMutations({
               throw new AppError('ALARM_LIMIT_REACHED');
             }
 
+            const armedAtMs = Date.now();
+            if (
+              nextAtMs - armedAtMs < MIN_ARM_LEAD_MS ||
+              getNextAlarmTime(armedAtMs, hour, minute, repeat) !== nextAtMs
+            ) {
+              throw new AppError(timeError);
+            }
             const filled = await fillAlarmDefinitionSchedule(
               definition,
-              createdAtMs,
+              armedAtMs,
               schedulingGateway,
             );
             track(filled.scheduledCycles);
@@ -166,6 +170,12 @@ export function useAlarmMutations({
                 )?.code ?? 'MAIN_REGISTER_FAILED',
               );
             }
+            if (
+              filled.definition.cycles[0]?.dueAtMs !== nextAtMs ||
+              getNextAlarmTime(Date.now(), hour, minute, repeat) !== nextAtMs
+            ) {
+              throw new AppError(timeError);
+            }
             return [...current, filled.definition];
           }),
         cancellationGateway,
@@ -177,6 +187,10 @@ export function useAlarmMutations({
       clearQueueStatus(definition.id);
       setCurrentAlarms(next);
       setIsComposerOpen(false);
+      if (nextAtMs <= Date.now()) {
+        setNotice(noticeFromCodeIn(messagesNow(), timeError));
+        return;
+      }
       // The language may have changed while the composer was open or the
       // schedule was being written; the notice uses the one current now.
       setNotice(
