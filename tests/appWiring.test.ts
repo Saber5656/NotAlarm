@@ -32,7 +32,7 @@ const STARTUP = [
 ] as const;
 const FOREGROUND = [
   OWNER.lifecycle,
-  "return subscribeAppState((state) => {\n      if (state !== 'active')",
+  "const unsubscribe = subscribeAppState((state) => {\n      if (state !== 'active')",
   '  }, [\n    isLoaded,',
 ] as const;
 
@@ -80,6 +80,21 @@ test('foreground return reconciles before refilling', () => {
     foreground.indexOf('reconcileSuppressions()') <
       foreground.indexOf("'foreground'"),
   );
+});
+
+test('launch presents classified alarms before queue maintenance and foreground retries both journals', () => {
+  const lifecycle = read(OWNER.lifecycle);
+  const launch = lifecycle.indexOf("await markDueCyclesRinging(Date.now(), 'launch')");
+  const present = lifecycle.indexOf('setIsLoaded(true)', launch);
+  const reconcile = lifecycle.indexOf('await reconcileWithQueue(', launch);
+  assert.ok(launch >= 0 && present > launch && reconcile > present);
+
+  const foreground = lifecycle.slice(lifecycle.indexOf('subscribeAppState((state)'));
+  const cancel = foreground.indexOf('await recoverPendingAlarmCancellations()');
+  const edit = foreground.indexOf('await recoverPendingAlarmEdits()');
+  const classify = foreground.indexOf("await markDueCyclesRinging(Date.now(), 'resume')");
+  const refill = foreground.indexOf('await refillEnabledSchedules(');
+  assert.ok(cancel >= 0 && edit > cancel && classify > edit && refill > classify);
 });
 
 test('refill skips alarms with unsettled suppressions and fails closed if unreadable', () => {
@@ -550,7 +565,7 @@ test('startup re-arms snoozes before overdue cycles are classified, on launch an
   );
   const resume = blockIn(
     OWNER.lifecycle,
-    "const reconciled = await reconcileSuppressions();\n        setSuppressionWarning(",
+    "const reconciled = await reconcileSuppressions();\n        if (!mounted) return;\n        setSuppressionWarning(",
     "if (alarmsRef.current.some((alarm) => alarm.enabled))",
   );
   assert.ok(

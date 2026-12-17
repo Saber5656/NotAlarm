@@ -11,6 +11,7 @@ import type {
   StoredAlarm,
   StoredAlarmDefinition,
 } from '../src/alarmStorage';
+import { classifyOverdueCycles } from '../src/missedAlarms';
 
 function cycle(index: number): StoredAlarm {
   return {
@@ -216,4 +217,79 @@ test('recovery never cancels cycles created after the durable request', async ()
   assert.deepEqual(result, original);
   assert.deepEqual(cancelled, []);
   assert.equal(checkpointed, false);
+});
+
+test('replays a proven main removal after its checkpoint failed and the deadline passed', async () => {
+  const dueAtMs = Date.now() + 60_000;
+  const original = [definition([{ ...cycle(1), dueAtMs }])];
+  let probes = 0;
+  const gateway: AlarmCancellationGateway = {
+    async cancelScheduled(id) {
+      if (id === 'main-1') probes += 1;
+    },
+    async dismissDelivered() {},
+  };
+  const input = {
+    alarms: original,
+    alarmId: 'alarm-1',
+    completion: 'disable' as const,
+    targetCycleIds: ['cycle-1'],
+    gateway,
+  };
+
+  await assert.rejects(
+    cancelAlarmDefinitionWithCheckpoints({
+      ...input,
+      async checkpoint(alarms) {
+        if (alarms[0]?.cycles.length === 0) throw new Error('save failed');
+      },
+    }),
+    /save failed/,
+  );
+  const result = await cancelAlarmDefinitionWithCheckpoints({
+    ...input,
+    recoveryNow: () => dueAtMs + 1,
+    async checkpoint() {},
+  });
+  assert.equal(result[0]?.enabled, false);
+  assert.equal(probes, 1);
+  const replay = await cancelAlarmDefinitionWithCheckpoints({
+    ...input,
+    alarms: result,
+    async checkpoint() {},
+  });
+  assert.deepEqual(replay, result);
+  assert.equal(probes, 1);
+});
+
+test('restart cannot infer cancellation of a due main missing from the OS queue', async () => {
+  const original = [definition([cycle(1), cycle(2)])];
+  const cancelled: (string | undefined)[] = [];
+  let persisted = original;
+  const input = {
+    alarmId: 'alarm-1',
+    completion: 'disable' as const,
+    gateway: {
+      async cancelScheduled(id: string | undefined) { cancelled.push(id); },
+      async dismissDelivered() {},
+    },
+    recoveryNow: () => 11_000,
+    async checkpoint(alarms: StoredAlarmDefinition[]) { persisted = alarms; },
+  };
+  await assert.rejects(
+    cancelAlarmDefinitionWithCheckpoints({ ...input, alarms: original }),
+    { code: 'CANCEL_RECOVERY_INCOMPLETE' },
+  );
+  assert.deepEqual(persisted[0]?.cycles, [cycle(1)]);
+  assert.equal(
+    classifyOverdueCycles(persisted, 11_000, 'launch')[0]?.cycles[0]?.phase,
+    'ringing',
+  );
+  const missed = classifyOverdueCycles(persisted, 60 * 60_000, 'launch');
+  assert.equal(missed[0]?.cycles[0]?.phase, 'missed');
+  await assert.rejects(
+    cancelAlarmDefinitionWithCheckpoints({ ...input, alarms: missed }),
+    { code: 'CANCEL_RECOVERY_INCOMPLETE' },
+  );
+  assert.deepEqual(cancelled, ['main-2', 'check-2']);
 });

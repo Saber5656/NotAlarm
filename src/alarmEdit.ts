@@ -657,6 +657,9 @@ function defaultCycleId(): string {
     .slice(2, 10)}`;
 }
 
+// Keep proof of native removal until the definition checkpoint succeeds.
+const confirmedEditRemovals = new WeakMap<AlarmEditJournal, Set<string>>();
+
 /**
  * Settles an edit that a crash or failure left half done. Only the ids the
  * journal recorded for this alarm are ever cancelled.
@@ -757,9 +760,18 @@ export async function recoverPendingAlarmEdit(input: {
       cycleByNotificationId.set(cycle.checkInNotificationId, cycle);
     }
   }
-  // The clock is read again right before each cancellation: a cycle that came
-  // due during the earlier awaits must keep its notification and its data.
-  const protectedIds = new Set<string>();
+  let confirmed = confirmedEditRemovals.get(journal);
+  if (!confirmed) {
+    confirmed = new Set();
+    confirmedEditRemovals.set(journal, confirmed);
+  }
+  const proofKey = (cycle: StoredAlarm) =>
+    JSON.stringify([
+      entry.alarmId,
+      entry.requestedAtMs,
+      cycle.cycleId,
+      cycle.mainAlarmId,
+    ]);
   const cancelledOldMains = new Set<string>();
   const failed: string[] = [];
   for (const id of entry.oldNotificationIds) {
@@ -770,34 +782,29 @@ export async function recoverPendingAlarmEdit(input: {
       return alarms;
     }
     const owner = cycleByNotificationId.get(id);
+    const main = owner && id === owner.mainAlarmId ? owner : undefined;
     if (
       owner &&
-      !cancelledOldMains.has(owner.cycleId) &&
-      isDueLive(owner, nowFn())
+      (isDueLive(owner, nowFn()) || owner.phase === 'missed') &&
+      (owner.snooze || !confirmed.has(proofKey(owner)))
     ) {
-      protectedIds.add(id);
+      continue;
+    }
+    if (main && confirmed.has(proofKey(main))) {
+      cancelledOldMains.add(main.cycleId);
       continue;
     }
     try {
       await gateway.cancelScheduled(id);
-      if (owner && id === owner.mainAlarmId) {
-        cancelledOldMains.add(owner.cycleId);
+      if (main && !isDueLive(main, nowFn())) {
+        cancelledOldMains.add(main.cycleId);
+        confirmed.add(proofKey(main));
       }
     } catch {
       failed.push(id);
     }
   }
-  // Drop old cycles whose main is now proven cancelled; keep the rest tracked.
-  const stale = pendingOld.filter(
-    (cycle) =>
-      !protectedIds.has(cycle.mainAlarmId) &&
-      !failed.includes(cycle.mainAlarmId) &&
-      alarms.some(
-        (alarm) =>
-          alarm.id === target.id &&
-          alarm.cycles.some((existing) => existing.cycleId === cycle.cycleId),
-      ),
-  );
+  const stale = pendingOld.filter((cycle) => cancelledOldMains.has(cycle.cycleId));
   if (stale.length > 0) {
     const staleIds = new Set(stale.map((cycle) => cycle.cycleId));
     alarms = replaceDefinition(alarms, {
@@ -807,6 +814,9 @@ export async function recoverPendingAlarmEdit(input: {
       ).cycles.filter((cycle) => !staleIds.has(cycle.cycleId)),
     });
     await input.checkpoint(alarms);
+    for (const cycle of stale) {
+      confirmed.delete(proofKey(cycle));
+    }
   }
   if (failed.length > 0) {
     await tryJournal(() =>

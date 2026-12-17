@@ -1409,6 +1409,48 @@ describe('PR40 review fixes', () => {
     checkpoint,
   });
 
+  test('retries an edit checkpoint for a proven removal after the old cycle comes due', async () => {
+    const a1 = definition('a1');
+    const h = harness([a1]);
+    const [old] = a1.cycles;
+    const replacement = cycle('a1', 7);
+    const entry: PendingAlarmEdit = {
+      alarmId: 'a1',
+      stage: 'replacing',
+      requestedAtMs: NOW,
+      hour: 6,
+      minute: 30,
+      repeat: makeAlarmRepeat('weekdays', NOW),
+      oldNotificationIds: [old.mainAlarmId],
+      newNotificationIds: [replacement.mainAlarmId],
+      newCycles: [replacement],
+    };
+    let persisted = [a1];
+    await assert.rejects(recoverPendingAlarmEdit(
+      recoverInput(h, persisted, entry, async (next) => {
+        if (!next[0].cycles.some((c) => c.cycleId === old.cycleId)) {
+          throw new Error('save failed');
+        }
+        persisted = next;
+      }),
+    ), /save failed/);
+    assert.equal(h.scheduled.has(old.mainAlarmId), false);
+    h.clock = old.dueAtMs + 1;
+
+    // Without process-local proof, the same stored record could have fired.
+    const restarted = harness(persisted);
+    restarted.clock = h.clock;
+    const uncertain = await recoverPendingAlarmEdit(
+      recoverInput(restarted, persisted, entry, async () => {}),
+    );
+    assert.ok(uncertain[0].cycles.some((c) => c.cycleId === old.cycleId));
+
+    const recovered = await recoverPendingAlarmEdit(
+      recoverInput(h, persisted, entry, async (next) => { persisted = next; }),
+    );
+    assert.deepEqual(recovered[0].cycles.map((c) => c.cycleId), [replacement.cycleId]);
+  });
+
   test('recovery re-reads the clock per old cycle and spares one that became due during its awaits', async () => {
     const a1 = definition('a1');
     const h = harness([a1]);

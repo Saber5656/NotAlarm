@@ -1,6 +1,7 @@
 import { getSnoozeIds } from './snooze';
 import type {
   AlarmCancellationCompletion,
+  StoredAlarm,
   StoredAlarmDefinition,
 } from './alarmStorage';
 import { AppError } from './errorCatalog';
@@ -21,6 +22,20 @@ interface CancelAlarmDefinitionInput {
   targetCycleIds?: readonly string[];
   gateway: AlarmCancellationGateway;
   checkpoint: AlarmCancellationCheckpoint;
+  recoveryNow?: () => number;
+}
+
+// A failed storage write must not erase what this process verified in the OS.
+const confirmedRemovals = new WeakMap<AlarmCancellationGateway, Set<string>>();
+
+function isUnhandledCycle(cycle: StoredAlarm): boolean {
+  return (
+    cycle.phase === 'armed' ||
+    cycle.phase === 'step_candidate' ||
+    cycle.phase === 'ringing' ||
+    cycle.phase === 'snoozed' ||
+    cycle.phase === 'missed'
+  );
 }
 
 function updateTarget(
@@ -56,6 +71,7 @@ export async function cancelAlarmDefinitionWithCheckpoints({
   targetCycleIds,
   gateway,
   checkpoint,
+  recoveryNow,
 }: CancelAlarmDefinitionInput): Promise<StoredAlarmDefinition[]> {
   const target = alarms.find((alarm) => alarm.id === alarmId);
   if (!target) {
@@ -87,6 +103,12 @@ export async function cancelAlarmDefinitionWithCheckpoints({
     return next;
   }
 
+  let confirmed = confirmedRemovals.get(gateway);
+  if (!confirmed) {
+    confirmed = new Set();
+    confirmedRemovals.set(gateway, confirmed);
+  }
+  let uncertain = false;
   for (const cycleId of cycleIds) {
     const currentTarget = next.find((alarm) => alarm.id === alarmId);
     const cycle = currentTarget?.cycles.find(
@@ -94,6 +116,26 @@ export async function cancelAlarmDefinitionWithCheckpoints({
     );
     if (!cycle) {
       continue;
+    }
+
+    const proofKey = JSON.stringify([alarmId, cycleId, cycle.mainAlarmId]);
+    if (
+      recoveryNow &&
+      isUnhandledCycle(cycle) &&
+      (cycle.snooze || !confirmed.has(proofKey))
+    ) {
+      // Once due, absence from the scheduled queue could mean delivery.
+      // Leave the whole occurrence intact unless removal was already proven.
+      if (cycle.dueAtMs <= recoveryNow()) {
+        uncertain = true;
+        continue;
+      }
+      await gateway.cancelScheduled(cycle.mainAlarmId);
+      if (cycle.dueAtMs <= recoveryNow()) {
+        uncertain = true;
+        continue;
+      }
+      confirmed.add(proofKey);
     }
 
     if (cycle.checkInNotificationId) {
@@ -133,7 +175,12 @@ export async function cancelAlarmDefinitionWithCheckpoints({
       }
     }
 
-    await gateway.cancelScheduled(cycle.mainAlarmId);
+    if (!confirmed.has(proofKey)) {
+      await gateway.cancelScheduled(cycle.mainAlarmId);
+      if (Date.now() < cycle.dueAtMs) {
+        confirmed.add(proofKey);
+      }
+    }
     next = updateTarget(next, alarmId, (alarm) => {
       const remainingCycles = alarm.cycles.filter(
         (candidate) => candidate.cycleId !== cycleId,
@@ -147,8 +194,12 @@ export async function cancelAlarmDefinitionWithCheckpoints({
       return { ...alarm, enabled: false, cycles: [] };
     });
     await checkpoint(next);
+    confirmed.delete(proofKey);
     await dismissBestEffort(gateway, cycle.mainAlarmId);
   }
 
+  if (uncertain) {
+    throw new AppError('CANCEL_RECOVERY_INCOMPLETE');
+  }
   return next;
 }

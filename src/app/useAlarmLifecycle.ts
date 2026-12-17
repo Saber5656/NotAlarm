@@ -1,23 +1,25 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
+import { cancelAlarmDefinitionWithCheckpoints } from '../alarmCancellation';
 import { getSkippedRefillAttempt, type RefillAttempt } from '../alarmScheduling';
 import {
   type StoredAlarmDefinition,
+  loadPendingAlarmCancellations,
   markDueCyclesRinging,
+  removePendingAlarmCancellation,
+  transactAlarmDefinitions,
 } from '../alarmStorage';
 import { AppError, type ErrorCode, errorCodeOf } from '../errorCatalog';
 import type { SuppressionWarningKind } from '../homeStatus';
 import { describeErrorIn, noticeFromCodeIn } from '../i18n';
 import { localizedNotice } from '../i18n/localizedNotice';
 import type { ReconciledState } from '../reconcileGate';
-import {
-  recoverPendingAlarmCancellations,
-  recoverPendingAlarmEdits,
-} from './platform/alarmServices';
+import { recoverPendingAlarmEdits } from './platform/alarmServices';
 import { subscribeAppState } from './platform/appStateEdge';
 import { reconcileSuppressions } from './platform/coordinators';
-import { storageReset } from './platform/gateways';
+import { cancellationGateway, storageReset } from './platform/gateways';
+import { createLifecycleQueue } from './core/lifecycleQueue';
 import type { ScheduleRefillTrigger } from './core/refillCoordinator';
 import type {
   AlarmsRef,
@@ -52,13 +54,41 @@ export interface AlarmLifecycleInput {
   refreshNotificationDelivery(): Promise<void>;
 }
 
-/**
- * The launch sequence and the return-to-foreground sequence. The order is the
- * contract: a pending storage reset is checked first, then unfinished
- * cancellations and edits are settled, then half-done stops, then snoozes are
- * re-armed, then overdue cycles are classified, then the stored schedule is
- * compared with the OS queue, and only then may a refill add reservations.
- */
+async function recoverPendingAlarmCancellations(): Promise<void> {
+  const pendingEntries = await loadPendingAlarmCancellations();
+  const failures: unknown[] = [];
+  for (const { alarmId } of pendingEntries) {
+    try {
+      await transactAlarmDefinitions(async (current, checkpoint) => {
+        const pending = (await loadPendingAlarmCancellations()).find(
+          (entry) => entry.alarmId === alarmId,
+        );
+        if (!pending) {
+          return current;
+        }
+        const next = current.some((alarm) => alarm.id === alarmId)
+          ? await cancelAlarmDefinitionWithCheckpoints({
+              alarms: current,
+              alarmId,
+              completion: pending.completion,
+              targetCycleIds: pending.cycleIds,
+              gateway: cancellationGateway,
+              recoveryNow: Date.now,
+              checkpoint,
+            })
+          : current;
+        await removePendingAlarmCancellation(alarmId);
+        return next;
+      });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) {
+    throw new AppError('CANCEL_RECOVERY_INCOMPLETE', failures);
+  }
+}
+
 export function useAlarmLifecycle({
   isLoaded,
   alarmsRef,
@@ -77,10 +107,13 @@ export function useAlarmLifecycle({
   refillEnabledSchedules,
   refreshNotificationDelivery,
 }: AlarmLifecycleInput): void {
+  const [enqueue] = useState(createLifecycleQueue);
   useEffect(() => {
     let mounted = true;
 
-    void (async () => {
+    void enqueue(async () => {
+      if (!mounted) return;
+      let published = false;
       try {
         let cancellationRecoveryFailed = false;
         if (await storageReset.hasPendingReset()) {
@@ -126,55 +159,68 @@ export function useAlarmLifecycle({
         }
         await recoverSnoozes();
         let restored = await markDueCyclesRinging(Date.now(), 'launch');
+        if (!mounted) return;
+        setCurrentAlarms(restored);
+        setIsComposerOpen(false);
+        setIsLoaded(true);
+        published = true;
 
-        // A refill adds reservations without reading the OS queue, so it only
-        // follows a fresh, verified reconciliation; otherwise it waits for the
-        // next launch or return to the app.
-        let safeToRefill = !cancellationRecoveryFailed;
-        if (Platform.OS !== 'web' && !cancellationRecoveryFailed) {
-          // Compare with the OS queue before any refill adds new reservations.
-          const state = await reconcileWithQueue(restored);
-          if (state.freshness === 'fresh') {
-            restored = state.alarms;
+        return async (isCurrent) => {
+          if (!isCurrent() || !mounted || alarmsRef.current !== restored) return;
+          // A refill adds reservations without reading the OS queue, so it only
+          // follows a fresh, verified reconciliation; otherwise it waits for the
+          // next launch or return to the app.
+          let safeToRefill = !cancellationRecoveryFailed && !editRecoveryFailed;
+          if (Platform.OS !== 'web' && safeToRefill) {
+            // Compare with the OS queue before any refill adds new reservations.
+            const before = alarmsRef.current;
+            const state = await reconcileWithQueue(restored);
+            if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
+            if (state.freshness === 'fresh') {
+              restored = state.alarms;
+              setCurrentAlarms(restored);
+            }
+            safeToRefill = state.safeToRefill;
           }
-          safeToRefill = state.safeToRefill;
-        }
 
-        if (
-          Platform.OS !== 'web' &&
-          restored.some((definition) => definition.enabled)
-        ) {
-          if (!safeToRefill || editRecoveryFailed) {
-            // Startup does not refill until the stop and edit are finished.
-            recordRefill(getSkippedRefillAttempt(restored));
-          } else {
-            restored =
-              (await refillEnabledSchedules('startup', restored)) ?? restored;
+          if (
+            Platform.OS !== 'web' &&
+            restored.some((definition) => definition.enabled)
+          ) {
+            if (!safeToRefill) {
+              // Startup does not refill until the stop and edit are finished.
+              recordRefill(getSkippedRefillAttempt(restored));
+            } else {
+              const before = alarmsRef.current;
+              const next = await refillEnabledSchedules('startup', restored);
+              if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
+              if (next) {
+                setCurrentAlarms(next);
+              }
+            }
           }
-        }
-
-        if (mounted) {
-          setCurrentAlarms(restored);
-          setIsComposerOpen(false);
-        }
+        };
       } catch (error) {
         if (mounted) {
-          // A persistent card explains this state; a banner would be lost
-          // on the next tap.
           setLoadFailureCode(errorCodeOf(error, 'STORAGE_READ_FAILED'));
           setLoadFailed(true);
         }
       } finally {
-        if (mounted) {
+        if (mounted && !published) {
           setIsLoaded(true);
         }
       }
-    })();
+    }).catch((error: unknown) => {
+      if (mounted) {
+        setNotice(describeErrorIn(messagesNow(), error, 'REFILL_FAILED'));
+      }
+    });
 
     return () => {
       mounted = false;
     };
   }, [
+    enqueue,
     reconcileWithQueue,
     recordRefill,
     recoverSnoozes,
@@ -188,7 +234,8 @@ export function useAlarmLifecycle({
     }
 
     void refreshNotificationDelivery();
-    return subscribeAppState((state) => {
+    let mounted = true;
+    const unsubscribe = subscribeAppState((state) => {
       if (state !== 'active') {
         return;
       }
@@ -196,48 +243,80 @@ export function useAlarmLifecycle({
       void refreshNotificationDelivery();
       // Occurrences stopped from a notification are only replaced while the
       // app runs, so returning to it tops the schedule back up.
-      void (async () => {
-        // An unfinished reset is checked before any recovery or refill.
+      void enqueue(async () => {
+        if (!mounted || await storageReset.hasPendingReset()) return;
+        let cancellationRecoveryFailed = false;
         try {
-          if (await storageReset.hasPendingReset()) {
-            return;
-          }
+          await recoverPendingAlarmCancellations();
         } catch {
-          return;
+          cancellationRecoveryFailed = true;
+          if (mounted) {
+            setNotice(noticeFromCodeIn(messagesNow(), 'CANCEL_RECOVERY_INCOMPLETE'));
+          }
         }
+        let editRecoveryFailed = false;
+        try {
+          await recoverPendingAlarmEdits();
+        } catch (error) {
+          editRecoveryFailed = true;
+          if (mounted) {
+            setNotice(describeErrorIn(messagesNow(), error, 'EDIT_CLEANUP_INCOMPLETE'));
+          }
+        }
+        if (!mounted) return;
         const reconciled = await reconcileSuppressions();
+        if (!mounted) return;
         setSuppressionWarning(
           reconciled.state === 'ok' ? null : reconciled.state,
         );
         await recoverSnoozes();
-        try {
-          // Cycles that came due while the app was away are classified here,
-          // before the 1-second tick could treat them as freshly due.
-          setCurrentAlarms(await markDueCyclesRinging(Date.now(), 'resume'));
-        } catch {
-          // Keep the in-memory list; the next load will show the result.
-        }
+        if (!mounted) return;
+        const beforeClassification = alarmsRef.current;
+        const restored = await markDueCyclesRinging(Date.now(), 'resume');
+        if (!mounted || alarmsRef.current !== beforeClassification) return;
+        setCurrentAlarms(restored);
         if (alarmsRef.current.some((alarm) => alarm.enabled)) {
-          const state = await reconcileWithQueue(alarmsRef.current);
-          if (state.freshness === 'fresh') {
-            setCurrentAlarms(state.alarms);
+          if (cancellationRecoveryFailed || editRecoveryFailed) {
+            recordRefill(getSkippedRefillAttempt(restored));
+            return;
           }
-          if (state.safeToRefill) {
-            const next = await refillEnabledSchedules(
-              'foreground',
-              state.alarms,
-            );
-            if (next) {
-              setCurrentAlarms(next);
+          return async (isCurrent) => {
+            if (!isCurrent() || !mounted || alarmsRef.current !== restored) return;
+            const before = alarmsRef.current;
+            const state = await reconcileWithQueue(before);
+            if (!isCurrent() || !mounted || alarmsRef.current !== before) return;
+            if (state.freshness === 'fresh') {
+              setCurrentAlarms(state.alarms);
             }
-          } else {
-            recordRefill(getSkippedRefillAttempt(state.alarms));
-          }
+            if (state.safeToRefill) {
+              const beforeRefill = alarmsRef.current;
+              const next = await refillEnabledSchedules(
+                'foreground',
+                state.alarms,
+              );
+              if (
+                isCurrent() && mounted && next && alarmsRef.current === beforeRefill
+              ) {
+                setCurrentAlarms(next);
+              }
+            } else {
+              recordRefill(getSkippedRefillAttempt(state.alarms));
+            }
+          };
         }
-      })();
+      }).catch((error: unknown) => {
+        if (mounted) {
+          setNotice(describeErrorIn(messagesNow(), error, 'STORAGE_READ_FAILED'));
+        }
+      });
     });
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, [
     isLoaded,
+    enqueue,
     reconcileWithQueue,
     recordRefill,
     recoverSnoozes,
