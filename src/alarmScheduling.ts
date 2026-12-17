@@ -5,6 +5,7 @@ import {
   dateKeyInZone,
   isLogicalDateEvidence,
   LOGICAL_DATE_REACH_MS,
+  readOccurrenceIdentity,
   stampOccurrence,
 } from './occurrenceIdentity';
 import { getUpcomingAlarmTimes, SCHEDULED_OCCURRENCES_PER_ALARM } from './alarmSchedule';
@@ -242,19 +243,28 @@ export async function fillAlarmDefinitionSchedule(
     definition.repeat.kind === 'today'
       ? 1
       : SCHEDULED_OCCURRENCES_PER_ALARM;
-  let activeCycleCount = normalizedCycles.filter(
+  const activeCycles = stampedCycles.filter(
     (cycle) =>
       (cycle.phase === 'armed' || cycle.phase === 'step_candidate') &&
       cycle.dueAtMs > nowMs,
-  ).length;
+  );
+  let activeCycleCount = activeCycles.length;
+  // Older planners could reserve the right date at the wrong wall-clock time.
+  const occupiedActiveDates = new Set(
+    activeCycles.map((cycle) =>
+      readOccurrenceIdentity(cycle)?.logicalDateKey ??
+      dateKeyInZone(cycle.dueAtMs, originZone) ??
+      dateKeyInZone(cycle.dueAtMs, planningZone),
+    ),
+  );
   const completedFutureCycleCount = normalizedCycles.filter(
     (cycle) =>
       cycle.dueAtMs > nowMs &&
       cycle.phase !== 'armed' &&
       cycle.phase !== 'step_candidate',
   ).length;
-  // A blocked day can sit past (its old instant) or ahead; each takes at most
-  // one slot, so ask for enough to still fill the target around them.
+  // Allow room for stopped days and for active logical dates that can differ
+  // from the dates of their reserved instants after a zone change.
   const evidenceCount = stampedCycles.filter((cycle) =>
     isLogicalDateEvidence(cycle, nowMs),
   ).length;
@@ -263,7 +273,8 @@ export async function fillAlarmDefinitionSchedule(
     definition.hour,
     definition.minute,
     definition.repeat,
-    targetActiveCycles + Math.max(completedFutureCycleCount, evidenceCount),
+    targetActiveCycles + Math.max(completedFutureCycleCount, evidenceCount) +
+      occupiedActiveDates.size,
   );
   if (
     dueTimes.length === 0 &&
@@ -297,8 +308,12 @@ export async function fillAlarmDefinitionSchedule(
     if (occupiedDueTimes.has(dueAtMs)) {
       continue;
     }
+    const identity = stampOccurrence(dueAtMs, planningZone);
+    const dateKey = identity.logicalDateKey ?? null;
+    if (dateKey !== null && occupiedActiveDates.has(dateKey)) {
+      continue;
+    }
     if (evidence.blockedDates.size > 0) {
-      const dateKey = dateKeyInZone(dueAtMs, planningZone);
       // An unreadable date cannot be compared with the stopped days: not used.
       if (dateKey === null || evidence.blockedDates.has(dateKey)) {
         skippedBlockedDay = true;
@@ -328,11 +343,14 @@ export async function fillAlarmDefinitionSchedule(
         stepCount: 0,
         stepCandidateRecorded: false,
         // Every new cycle carries its own logical date and zone.
-        ...stampOccurrence(dueAtMs, planningZone),
+        ...identity,
       };
       cycles.push(cycle);
       scheduledCycles.push(cycle);
       occupiedDueTimes.add(dueAtMs);
+      if (dateKey !== null) {
+        occupiedActiveDates.add(dateKey);
+      }
       activeCycleCount += 1;
 
       if (scheduled.checkInErrorCode) {

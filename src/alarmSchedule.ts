@@ -175,16 +175,27 @@ export function getUpcomingAlarmTimes(
   }
 
   const results: number[] = [];
-  const cursor = new Date(nowMs);
-  cursor.setHours(hour, minute, 0, 0);
+  const today = new Date(nowMs);
+  // Advance calendar dates independently of local clock transitions.
+  const cursor = new Date(0);
+  cursor.setUTCFullYear(today.getFullYear(), today.getMonth(), today.getDate());
 
-  for (let dayOffset = 0; dayOffset < 370 && results.length < count; dayOffset += 1) {
-    const candidate = new Date(cursor);
-    candidate.setDate(cursor.getDate() + dayOffset);
+  for (
+    let dayOffset = 0;
+    dayOffset < 370 && results.length < count;
+    dayOffset += 1, cursor.setUTCDate(cursor.getUTCDate() + 1)
+  ) {
+    const weekday = cursor.getUTCDay() as Weekday;
+    if (!repeat.weekdays.includes(weekday)) {
+      continue;
+    }
+
+    const day = cursor.getUTCDate();
+    const candidate = new Date(
+      cursor.getUTCFullYear(), cursor.getUTCMonth(), day, hour, minute, 0, 0,
+    );
     const candidateMs = candidate.getTime();
-    const weekday = candidate.getDay() as Weekday;
-
-    if (candidateMs > nowMs && repeat.weekdays.includes(weekday)) {
+    if (candidateMs > nowMs && candidate.getDate() === day) {
       results.push(candidateMs);
     }
   }
