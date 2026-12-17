@@ -272,3 +272,27 @@ export function isDueTimeWallClockAligned(
     expected === dueAtMs && repeat.weekdays.includes(due.getDay() as Weekday)
   );
 }
+
+/**
+ * Resolve an explicit next-occurrence choice to the existing dated format.
+ * Keep this result for validation at save time. A delay must not move the date.
+ */
+export function makeNextOneTimePlan(nowMs: number, hour: number, minute: number) {
+  const dueAtMs = getNextAlarmTime(nowMs, hour, minute, makeAlarmRepeat('daily', nowMs));
+  if (dueAtMs === null) throw new AppError('TIME_UNCOMPUTABLE');
+  return { dueAtMs, repeat: makeAlarmRepeat('today', dueAtMs) };
+}
+
+type AlarmPlan = { hour: number; minute: number; repeat: AlarmRepeat };
+
+/** Compare valid plans for an advisory warning. Intentional backups remain valid. */
+export function sameAlarmPlan(left: AlarmPlan, right: AlarmPlan): boolean {
+  if (left.hour !== right.hour || left.minute !== right.minute) return false;
+  const a = left.repeat;
+  const b = right.repeat;
+  if (a.kind === 'today' || b.kind === 'today') {
+    return a.kind === b.kind && a.dateKey === b.dateKey;
+  }
+  return a.weekdays.length === b.weekdays.length &&
+    a.weekdays.every((day) => b.weekdays.includes(day));
+}
