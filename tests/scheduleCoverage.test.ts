@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 
 import { makeAlarmRepeat, type RepeatKind } from '../src/alarmSchedule';
+import { fillAlarmDefinitionSchedule, recordRefillAttempt } from '../src/alarmScheduling';
 import type {
   AlarmPhase,
   StoredAlarm,
@@ -13,6 +14,7 @@ import {
   describeScheduleCoverage,
   getScheduleCoverageLine,
 } from '../src/scheduleCoverage';
+import { blockIn, OWNER } from './support/source';
 import { JA_TEXT, withFormatter } from './support/text';
 
 const NOW = new Date(2026, 9, 5, 6, 0, 0).getTime();
@@ -270,20 +272,77 @@ describe('getScheduleCoverageLine', () => {
     );
   });
 
-  test('a failed refill leaves rows that are not running low unchanged', () => {
+  test('a partial refill leaves two reservations with a warning until the replacement is reserved', async () => {
+    const alarm = definition([cycle(MONDAY_7, 'suppressed'), cycle(TUESDAY_7)]);
+    const thursday = WEDNESDAY_7 + 86_400_000;
+    let mainFails = true;
+    const fill = (input: StoredAlarmDefinition) =>
+      fillAlarmDefinitionSchedule(
+        input,
+        NOW,
+        {
+          scheduleMain: async ({ dueAtMs }) => {
+            if (mainFails && dueAtMs === thursday) throw new Error('main failed');
+            return `main-${dueAtMs}`;
+          },
+          scheduleCheckIn: async ({ mainAlarmId }) => `check-in-${mainAlarmId}`,
+        },
+        () => mainFails ? 'partial-cycle' : 'replacement-cycle',
+      );
+
+    const partial = await fill(alarm);
+    assert.deepEqual(partial.scheduledCycles.map(({ dueAtMs }) => dueAtMs), [WEDNESDAY_7]);
+    assert.deepEqual(partial.issues.map(({ kind, dueAtMs }) => [kind, dueAtMs]), [
+      ['main_schedule_failed', thursday],
+    ]);
+    const attemptedAlarmIds = [alarm.id];
+    const outstanding = recordRefillAttempt(new Set(), { attemptedAlarmIds, issues: partial.issues });
+    assert.deepEqual(
+      getScheduleCoverageLine(describeScheduleCoverage(partial.definition, NOW), formatDate, {
+        refillFailed: outstanding.has(alarm.id),
+      }),
+      {
+        text: '10/7(水)まで予約済み・先の分を予約できませんでした',
+        isWarning: true,
+      },
+    );
+
+    mainFails = false;
+    const repaired = await fill(partial.definition);
+    assert.deepEqual(repaired.scheduledCycles.map(({ dueAtMs }) => dueAtMs), [thursday]);
+    assert.equal(repaired.scheduledCycles[0].checkInNotificationId, `check-in-main-${thursday}`);
+    assert.deepEqual(repaired.issues, []);
+    const cleared = recordRefillAttempt(outstanding, { attemptedAlarmIds, issues: repaired.issues });
     assert.deepEqual(
       getScheduleCoverageLine(
-        {
-          kind: 'scheduled',
-          remaining: 2,
-          lastDueAtMs: WEDNESDAY_7,
-          isRunningLow: false,
-        },
-        formatDate,
-        { refillFailed: true },
+        describeScheduleCoverage(repaired.definition, NOW),
+        withFormatter(JA_TEXT, { day: (timestampMs) => timestampMs === thursday ? '10/8(木)' : 'unexpected' }),
+        { refillFailed: cleared.has(alarm.id) },
       ),
-      { text: '10/7(水)まで予約済み', isWarning: false },
+      { text: '10/8(木)まで予約済み', isWarning: false },
     );
+  });
+
+  test('a legacy occurrence with unverified origin is an unresolved single refill', async () => {
+    const alarm = definition([
+      cycle(MONDAY_7 - 3_600_000, 'suppressed'),
+      cycle(TUESDAY_7),
+      cycle(WEDNESDAY_7),
+    ]);
+    const unverified = await fillAlarmDefinitionSchedule(alarm, NOW, {
+      scheduleMain: async () => assert.fail('unexpected main reservation'),
+      scheduleCheckIn: async () => assert.fail('unexpected check-in reservation'),
+    });
+    assert.equal(unverified.originUnverified, true);
+    assert.deepEqual(unverified.scheduledCycles, []);
+    assert.deepEqual(unverified.issues, []);
+    const refresh = blockIn(OWNER.schedule, 'const refreshAfterCycleCompletion', 'const recoverSnoozes');
+    assert.match(refresh, /if \(filled\.originUnverified\) \{\s*skippedAlarmIds\.push\(definition\.id\)/);
+    assert.match(refresh, /recordRefill\(\{ attemptedAlarmIds, issues, skippedAlarmIds \}\)/);
+    assert.match(refresh, /if \(skippedAlarmIds\.length > 0\) \{\s*throw new AppError\('REFILL_FAILED'\)/);
+  });
+
+  test('a failed refill preserves the empty and disabled coverage states', () => {
     assert.deepEqual(
       getScheduleCoverageLine({ kind: 'none' }, formatDate, {
         refillFailed: true,

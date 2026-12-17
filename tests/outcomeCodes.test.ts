@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { StoredAlarm } from '../src/alarmStorage';
 import { describeErrorCode, isErrorCode, noticeFromCodes } from '../src/errorCatalog';
+import { relocalizeNotice } from '../src/i18n/localizedNotice';
 import { getSnoozeCopy } from '../src/snoozeCopy';
 import { presentSnoozeRejected, presentSnoozed, presentStopped } from '../src/snoozeOutcome';
 import { stampStorageResult } from '../src/storageResetGate';
@@ -140,6 +141,37 @@ test('a stop with unconfirmed cleanup and a failed refill reports both', async (
   );
   assert.ok(out.notice.text.includes(describeErrorCode('STOP_FOLLOWUP_FAILED').message));
   assert.ok(out.notice.text.includes(describeErrorCode('STOP_CLEANUP_MEMORY_ONLY').message));
+});
+
+test('a resolved stop refill issue preserves its severity and any cleanup warning', async () => {
+  for (const severity of ['warning', 'danger'] as const) {
+    const code = severity === 'danger' ? 'MAIN_REGISTER_FAILED' : 'CHECKIN_REGISTER_FAILED';
+    for (const cleanup of [OK, UNCONFIRMED]) {
+      const out = await presentStopped(
+        { cycle: CYCLE, alarms: stampStorageResult([]), ...cleanup },
+        {
+          ...harness().effects,
+          refill: async (_cycle, issues) => {
+            const occurrence = { alarmId: 'a1', cycleId: 'next', dueAtMs: 1 };
+            issues.push(severity === 'danger'
+              ? { ...occurrence, kind: 'main_schedule_failed', code: 'MAIN_REGISTER_FAILED' }
+              : { ...occurrence, kind: 'check_in_schedule_failed', code: 'CHECKIN_REGISTER_FAILED', mainAlarmId: 'main-next' });
+            return severity;
+          },
+        },
+        JA_TEXT,
+      );
+      assert.equal(out.notice.tone, severity);
+      assert.equal(out.notice.code, code);
+      assert.ok(out.notice.text.includes(JA_TEXT.messages.errors[code].message));
+      const translated = relocalizeNotice(out.notice, EN_TEXT);
+      assert.ok(translated?.text.includes(EN_TEXT.messages.errors[code].message));
+      if (cleanup === UNCONFIRMED) {
+        assert.ok(out.notice.text.includes(JA_TEXT.messages.errors.STOP_CLEANUP_UNCONFIRMED.message));
+        assert.ok(translated?.text.includes(EN_TEXT.messages.errors.STOP_CLEANUP_UNCONFIRMED.message));
+      }
+    }
+  }
 });
 
 test('a successful refill does not hide unconfirmed cleanup', async () => {

@@ -139,11 +139,13 @@ export function useSuppressionResponses(input: {
         }
 
         suppressedConfirmed = true;
-        await finishSuppression(result.alarm, suppressionCleanup);
-        setNotice({
-          tone: 'success',
-          text: messagesNow().checkIn.confirmed,
-        });
+        const refillSeverity = await finishSuppression(result.alarm, suppressionCleanup);
+        if (refillSeverity === 'none') {
+          setNotice({
+            tone: 'success',
+            text: messagesNow().checkIn.confirmed,
+          });
+        }
       } catch (error) {
         const failure = classifySuppressionFailure(error, messagesNow());
         if (failure) {
@@ -197,11 +199,13 @@ export function useSuppressionResponses(input: {
           return;
         }
         suppressedConfirmed = true;
-        await finishSuppression(result.alarm, suppressionCleanup);
-        setNotice({
-          tone: 'success',
-          text: messagesNow().skip.done,
-        });
+        const refillSeverity = await finishSuppression(result.alarm, suppressionCleanup);
+        if (refillSeverity === 'none') {
+          setNotice({
+            tone: 'success',
+            text: messagesNow().skip.done,
+          });
+        }
       } catch (error) {
         const failure = classifySuppressionFailure(error, messagesNow());
         if (failure) {

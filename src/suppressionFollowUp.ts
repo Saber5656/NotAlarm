@@ -21,7 +21,7 @@ export interface SuppressionCleanup {
   cancelCheckIn(notificationId: string | undefined): Promise<void>;
   /** Removes an already-delivered check-in; best effort. */
   dismissDelivered(notificationId: string | undefined): Promise<void>;
-  refill(alarm: StoredAlarm): Promise<unknown>;
+  refill(alarm: StoredAlarm): Promise<'none' | 'warning' | 'danger'>;
 }
 
 /**
@@ -32,7 +32,7 @@ export interface SuppressionCleanup {
 export async function finishSuppression(
   alarm: StoredAlarm,
   cleanup: SuppressionCleanup,
-): Promise<void> {
+): ReturnType<SuppressionCleanup['refill']> {
   const notificationId = alarm.checkInNotificationId;
   let cancelFailure: { error: unknown } | null = null;
   try {
@@ -44,5 +44,5 @@ export async function finishSuppression(
   if (cancelFailure) {
     throw cancelFailure.error;
   }
-  await cleanup.refill(alarm);
+  return cleanup.refill(alarm);
 }

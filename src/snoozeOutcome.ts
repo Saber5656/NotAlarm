@@ -1,7 +1,13 @@
+import {
+  describeScheduleIssues,
+  type AlarmScheduleIssue,
+  type AlarmScheduleIssueSeverity,
+} from './alarmScheduling';
 import type { StoredAlarm, StoredAlarmDefinition } from './alarmStorage';
 import type { ErrorCode } from './errorCatalog';
 import { noticeFromCodesIn } from './i18n/errorText';
 import type { TextContext } from './i18n/context';
+import { localizedNotice } from './i18n/localizedNotice';
 import type { NoticeTone } from './noticeTone';
 import type { CleanupReport, CommittedSnapshot, SnoozeResult } from './snooze';
 import { getSnoozeCopy } from './snoozeCopy';
@@ -69,8 +75,11 @@ export interface OutcomeNotice {
 
 export interface OutcomeEffects extends AdoptEffects {
   stopSound(): void;
-  /** Refills the schedule after a stop; may throw. */
-  refill(cycle: StoredAlarm): Promise<unknown>;
+  /** Refills after a stop, collecting issues for the combined notice. May throw. */
+  refill(
+    cycle: StoredAlarm,
+    issues: AlarmScheduleIssue[],
+  ): Promise<AlarmScheduleIssueSeverity | void>;
   isResetPending(error: unknown): boolean;
 }
 
@@ -83,30 +92,54 @@ export interface OutcomeEffects extends AdoptEffects {
 export async function presentStopped(
   result: { cycle: StoredAlarm } & CleanupReport & CommittedSnapshot,
   effects: OutcomeEffects,
-  { messages }: TextContext,
+  text: TextContext,
 ): Promise<{ notice: OutcomeNotice; deletionPending: boolean }> {
   presentCommittedOutcome(result, effects);
+  const issues: AlarmScheduleIssue[] = [];
+  let severity: AlarmScheduleIssueSeverity | void;
   let refillError: unknown = null;
   let refillFailed = false;
   try {
-    await effects.refill(result.cycle);
+    severity = await effects.refill(result.cycle, issues);
   } catch (error) {
+    severity = undefined;
     refillFailed = true;
     refillError = error;
   }
   await adoptStoredAlarms(result, effects);
   const deletionPending = refillFailed && effects.isResetPending(refillError);
+  const cleanup = getSnoozeCopy.stopCleanupCode(result);
+  if (!refillFailed && (severity === 'warning' || severity === 'danger')) {
+    const notice = localizedNotice(({ messages }) => {
+      const refill = describeScheduleIssues(issues, messages.scheduleIssue.nextLead, messages);
+      if (!refill) {
+        return {
+          ...noticeFromCodesIn(messages, cleanup ? ['STOP_FOLLOWUP_FAILED', cleanup] : ['STOP_FOLLOWUP_FAILED']),
+          tone: severity,
+        };
+      }
+      const cleanupNotice = cleanup ? noticeFromCodesIn(messages, [cleanup]) : null;
+      return {
+        ...refill,
+        tone: severity,
+        text: cleanupNotice
+          ? refill.text + messages.common.sentenceGap + cleanupNotice.text
+          : refill.text,
+      };
+    }, text);
+    return { notice, deletionPending };
+  }
   const codes: ErrorCode[] = [];
   if (deletionPending) {
     codes.push('STOP_FOLLOWUP_RESET_PENDING');
   } else if (refillFailed) {
     codes.push('STOP_FOLLOWUP_FAILED');
   }
-  const cleanup = getSnoozeCopy.stopCleanupCode(result);
   if (cleanup) {
     codes.push(cleanup);
   }
   const [first, ...rest] = codes;
+  const { messages } = text;
   if (!first) {
     return {
       notice: { tone: 'neutral', text: messages.ringing.stopped },

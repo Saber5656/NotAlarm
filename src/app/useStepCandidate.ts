@@ -156,12 +156,14 @@ export function useStepCandidate({
             }
             if (result.status === 'suppressed') {
               suppressedConfirmed = true;
-              await finishSuppression(result.alarm, suppressionCleanup);
+              const refillSeverity = await finishSuppression(result.alarm, suppressionCleanup);
               setPedometerState('counting');
-              setNotice({
-                tone: 'success',
-                text: messagesNow().checkIn.stepsDetected,
-              });
+              if (refillSeverity === 'none') {
+                setNotice({
+                  tone: 'success',
+                  text: messagesNow().checkIn.stepsDetected,
+                });
+              }
               return;
             }
 

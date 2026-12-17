@@ -17,6 +17,7 @@ import {
   type StoredAlarmDefinition,
   mutateAlarmDefinitions,
 } from '../alarmStorage';
+import { AppError } from '../errorCatalog';
 import { withoutQueueStatus } from '../homeStatus';
 import { noticeFromCodeIn } from '../i18n';
 import { relocalizeNotice } from '../i18n/localizedNotice';
@@ -154,6 +155,7 @@ export function useScheduleCoordination(input: {
     ): Promise<'none' | 'warning' | 'danger'> => {
       const now = Date.now();
       const issues: AlarmScheduleIssue[] = [];
+      const skippedAlarmIds: string[] = [];
       const attemptedAlarmIds = [completedCycle.alarmId];
       const next = await withScheduledNotificationRollback(
         (track) =>
@@ -186,6 +188,9 @@ export function useScheduleCoordination(input: {
               track(filled.scheduledCycles);
               updated.push(filled.definition);
               issues.push(...filled.issues);
+              if (filled.originUnverified) {
+                skippedAlarmIds.push(definition.id);
+              }
             }
 
             return updated;
@@ -203,8 +208,11 @@ export function useScheduleCoordination(input: {
         });
         throw error;
       });
-      recordRefill({ attemptedAlarmIds, issues });
+      recordRefill({ attemptedAlarmIds, issues, skippedAlarmIds });
       setCurrentAlarms(next);
+      if (skippedAlarmIds.length > 0) {
+        throw new AppError('REFILL_FAILED');
+      }
       const severity = getAlarmScheduleIssueSeverity(issues);
       if (collectedIssues) {
         // The caller shows one notice for all refills together.

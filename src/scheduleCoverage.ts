@@ -94,7 +94,7 @@ export function getScheduleCoverageLine(
       if (options.queueStatus === 'check_in_missing') {
         return { text: text.checkInMissing(until), isWarning: true };
       }
-      if (!coverage.isRunningLow) {
+      if (!coverage.isRunningLow && !options.refillFailed) {
         return { text: until, isWarning: false };
       }
       return {

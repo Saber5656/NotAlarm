@@ -134,6 +134,23 @@ test('refill failure after persist keeps the stopped state (not reverted)', asyn
   assert.equal(h.rendered[0].cycles[0].suppressedBy, 'user_skip');
 });
 
+for (const severity of ['warning', 'danger', 'none'] as const) {
+  test(`confirmed suppression returns refill severity: ${severity}`, async () => {
+    const h = harness();
+    const result = await processUserSkipFailSafe(h.deps, buildUserSkipTarget(cycle));
+    assert.equal(result.status, 'suppressed');
+    assert.equal(
+      await finishSuppression(result.alarm, {
+        cancelCheckIn: async () => undefined,
+        dismissDelivered: async () => undefined,
+        refill: async () => severity,
+      }),
+      severity,
+    );
+    assert.equal(h.rendered[0].cycles[0].phase, 'suppressed');
+  });
+}
+
 test('check-in cleanup failure keeps the stopped state and still dismisses the delivered check-in', async () => {
   const h = harness();
   const result = await processUserSkipFailSafe(h.deps, buildUserSkipTarget(cycle));
@@ -145,7 +162,10 @@ test('check-in cleanup failure keeps the stopped state and still dismisses the d
         throw new Error('cancel');
       },
       dismissDelivered: async (id) => void calls.push(`dismiss:${id}`),
-      refill: async () => void calls.push('refill'),
+      refill: async () => {
+        calls.push('refill');
+        return 'none';
+      },
     }),
     /cancel/,
   );
@@ -163,7 +183,10 @@ test('delivered check-in is dismissed on success and a dismiss failure is non-fa
         calls.push(`dismiss:${id}`);
         throw new Error('not delivered');
       },
-      refill: async () => void calls.push('refill'),
+      refill: async () => {
+        calls.push('refill');
+        return 'none';
+      },
     },
   );
   assert.deepEqual(calls, ['cancel:checkin-1', 'dismiss:checkin-1', 'refill']);
@@ -229,6 +252,10 @@ test('App wires the shared helpers and keeps the skip action under warnings', ()
   }
   assert.equal(count(responses, /finishSuppression\(/g), 2);
   assert.equal(count(steps, /finishSuppression\(/g), 1);
+  const guardedSuccess =
+    /const refillSeverity = await finishSuppression\(result\.alarm, suppressionCleanup\);\s*(?:setPedometerState\('counting'\);\s*)?if \(refillSeverity === 'none'\) \{\s*setNotice\(\{\s*tone: 'success'/g;
+  assert.equal(count(responses, guardedSuccess), 2);
+  assert.equal(count(steps, guardedSuccess), 1);
   // One button definition, rendered in the monitoring card and under warnings.
   assert.equal(count('src/ui/screens/SkipButton.tsx', /testID="skip-this-occurrence"/g), 1);
   assert.equal(count('src/ui/screens/NextAlarmCard.tsx', /\{skipAction\}/g), 1);
