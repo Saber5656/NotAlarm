@@ -9,6 +9,7 @@ import type { AlarmScheduleIssue } from './alarmScheduling';
 import type { StoredAlarm, StoredAlarmDefinition } from './alarmStorage';
 import { describeErrorCode, errorCodeOf, type ErrorCode } from './errorCatalog';
 import { findAlarmListLock } from './homeStatus';
+import { RECOVERY_WINDOW_MS } from './missedAlarms';
 import { stampOccurrence, withTrustedOccurrenceMetadata } from './occurrenceIdentity';
 import { currentPlanningZone } from './planningZone';
 
@@ -212,12 +213,12 @@ function editScheduleFailureCode(error: unknown): ErrorCode {
   return 'EDIT_SCHEDULE_FAILED';
 }
 
-/** Best-effort write: a stale journal entry is only ever cancelled again. */
+/** Best-effort write for replay-safe progress and cleanup. */
 async function tryJournal(run: () => Promise<void>): Promise<void> {
   try {
     await run();
   } catch {
-    // Cancelling an already-cancelled id is a no-op, so a stale record is safe.
+    // Keep the last durable record for recovery.
   }
 }
 
@@ -246,20 +247,24 @@ async function rollbackReplacement(
   journal: AlarmEditJournal,
   gateway: Pick<AlarmEditGateway, 'cancelScheduled'>,
 ): Promise<void> {
-  const failed = await cancelAll(ids, gateway);
-  if (failed.length === 0) {
-    await tryJournal(() => journal.remove(entry.alarmId));
-    return;
+  const rollback: PendingAlarmEdit = {
+    ...entry,
+    stage: 'scheduling',
+    newNotificationIds: [...ids],
+    newCycles: [],
+  };
+  if (entry.stage === 'replacing') {
+    try {
+      await journal.save(rollback);
+    } catch {
+      throw new AlarmEditError('rollback_incomplete', 'EDIT_ROLLBACK_INCOMPLETE', false);
+    }
   }
-  await tryJournal(() =>
-    journal.save({
-      ...entry,
-      stage: 'scheduling',
-      newNotificationIds: failed,
-      newCycles: [],
-    }),
-  );
-  throw new AlarmEditError('rollback_incomplete', 'EDIT_ROLLBACK_INCOMPLETE', false);
+  const failed = await cancelAll(ids, gateway);
+  if (failed.length > 0) {
+    await tryJournal(() => journal.save({ ...rollback, newNotificationIds: failed }));
+    throw new AlarmEditError('rollback_incomplete', 'EDIT_ROLLBACK_INCOMPLETE', false);
+  }
 }
 
 export async function editAlarmDefinition(
@@ -369,6 +374,7 @@ export async function editAlarmDefinition(
   const newIds: string[] = [];
   const abort = async (error: AlarmEditError): Promise<never> => {
     await rollbackReplacement(entry, newIds, journal, gateway);
+    await tryJournal(() => journal.remove(alarmId));
     throw error;
   };
   const journalFailed = () =>
@@ -456,6 +462,7 @@ export async function editAlarmDefinition(
   const uncancelledMains = new Set<string>();
   const cancelledCheckIns = new Set<string>();
   for (const item of owned) {
+    await requireReplacementMains(gateway, mainIds);
     const ownerCancelled = cancelledMains.has(item.cycle.cycleId);
     if (!ownerCancelled && isDueLive(item.cycle, now())) {
       if (!released) {
@@ -471,8 +478,12 @@ export async function editAlarmDefinition(
     try {
       await gateway.cancelScheduled(item.id);
     } catch {
-      if (!(await isNoLongerScheduled(gateway, item.id))) {
+      const scheduled = await readScheduledIds(gateway);
+      if (scheduled === undefined || scheduled.has(item.id)) {
         if (!released) {
+          if (scheduled === undefined) {
+            throw new AlarmEditError('cancel_failed', 'EDIT_CLEANUP_INCOMPLETE', false);
+          }
           // Nothing old has been touched yet: undo the replacement.
           return abort(
             new AlarmEditError('cancel_failed', 'EDIT_CANCEL_UNVERIFIED', true),
@@ -603,16 +614,41 @@ export async function editAlarmDefinition(
   return { alarms: next, issues, cleanupPending };
 }
 
-/** True only when the OS list was readable and no longer holds the id. */
-async function isNoLongerScheduled(
-  gateway: Pick<AlarmEditGateway, 'listScheduledIds'>,
-  id: string,
-): Promise<boolean> {
+async function readScheduledIds(
+  gateway: Partial<Pick<AlarmEditGateway, 'listScheduledIds'>>,
+): Promise<ReadonlySet<string> | undefined> {
   try {
-    return !(await gateway.listScheduledIds()).has(id);
+    return await gateway.listScheduledIds?.();
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+async function requireReplacementMains(
+  gateway: Partial<Pick<AlarmEditGateway, 'listScheduledIds'>>,
+  mainIds: readonly string[],
+): Promise<void> {
+  const scheduled = await requireScheduledIds(gateway);
+  if (!hasReplacementMains(scheduled, mainIds)) {
+    throw new AlarmEditError('cancel_failed', 'EDIT_CLEANUP_INCOMPLETE', false);
+  }
+}
+
+async function requireScheduledIds(
+  gateway: Partial<Pick<AlarmEditGateway, 'listScheduledIds'>>,
+): Promise<ReadonlySet<string>> {
+  const scheduled = await readScheduledIds(gateway);
+  if (!scheduled) {
+    throw new AlarmEditError('cancel_failed', 'EDIT_CLEANUP_INCOMPLETE', false);
+  }
+  return scheduled;
+}
+
+function hasReplacementMains(
+  scheduled: ReadonlySet<string>,
+  mainIds: readonly string[],
+): boolean {
+  return mainIds.length > 0 && mainIds.every((id) => scheduled.has(id));
 }
 
 function defaultCycleId(): string {
@@ -624,9 +660,10 @@ function defaultCycleId(): string {
 /**
  * Settles an edit that a crash or failure left half done. Only the ids the
  * journal recorded for this alarm are ever cancelled.
- *  - scheduling: the old alarm was never touched; drop the partial replacement.
- *  - replacing: the replacement is complete; apply it and release what remains
- *    of the old schedule.
+ *  - scheduling: retire the replacement and leave the original definition
+ *    available for reconciliation.
+ *  - replacing: verify the replacement mains before releasing old coverage.
+ *    A confirmed loss can leave the stored definition for reconciliation.
  */
 export async function recoverPendingAlarmEdit(input: {
   alarms: StoredAlarmDefinition[];
@@ -657,7 +694,33 @@ export async function recoverPendingAlarmEdit(input: {
 
   const nowFn = input.now ?? Date.now;
   const journaledCycles = entry.newCycles.map(withTrustedOccurrenceMetadata);
+  const mainIds = journaledCycles.map((cycle) => cycle.mainAlarmId);
   const newCycleIds = new Set(journaledCycles.map((cycle) => cycle.cycleId));
+  const applied = target.cycles.some((cycle) => newCycleIds.has(cycle.cycleId));
+  const scheduled = await requireScheduledIds(gateway);
+  if (!hasReplacementMains(scheduled, mainIds)) {
+    if (applied) {
+      await journal.remove(entry.alarmId);
+      return input.alarms;
+    }
+    const nowMs = nowFn();
+    // A missing main near its deadline may already be delivering. A queued
+    // replacement at its deadline must also be left alone.
+    if (journaledCycles.some((cycle) =>
+      cycle.dueAtMs <= nowMs + MIN_ARM_LEAD_MS &&
+      (scheduled.has(cycle.mainAlarmId) || cycle.dueAtMs >= nowMs - RECOVERY_WINDOW_MS),
+    )) {
+      throw new AlarmEditError('cancel_failed', 'EDIT_CLEANUP_INCOMPLETE', false);
+    }
+    await rollbackReplacement(
+      entry,
+      entry.newNotificationIds.filter((id) => scheduled.has(id)),
+      journal,
+      gateway,
+    );
+    await journal.remove(entry.alarmId);
+    return input.alarms;
+  }
   // Old cycles whose main was never cancelled stay tracked; those that come due
   // before their cancellation keep their data and their notifications.
   const pendingOld = target.cycles.filter(
@@ -667,24 +730,12 @@ export async function recoverPendingAlarmEdit(input: {
   );
 
   let alarms = input.alarms;
-  const applied = journaledCycles.every((cycle) =>
-    target.cycles.some((existing) => existing.cycleId === cycle.cycleId),
-  );
   if (!applied) {
-    let newCycles = journaledCycles;
-    if (gateway.listScheduledIds) {
-      try {
-        const scheduled = await gateway.listScheduledIds();
-        newCycles = newCycles.map((cycle) =>
-          cycle.checkInNotificationId &&
-          !scheduled.has(cycle.checkInNotificationId)
-            ? withoutCheckIn(cycle)
-            : cycle,
-        );
-      } catch {
-        // Keep the journaled ids; cancelling a missing one is a no-op.
-      }
-    }
+    const newCycles = journaledCycles.map((cycle) =>
+      cycle.checkInNotificationId && !scheduled.has(cycle.checkInNotificationId)
+        ? withoutCheckIn(cycle)
+        : cycle,
+    );
     alarms = replaceDefinition(alarms, {
       ...target,
       hour: entry.hour,
@@ -712,6 +763,12 @@ export async function recoverPendingAlarmEdit(input: {
   const cancelledOldMains = new Set<string>();
   const failed: string[] = [];
   for (const id of entry.oldNotificationIds) {
+    const current = await requireScheduledIds(gateway);
+    if (!hasReplacementMains(current, mainIds)) {
+      // The edit is checkpointed. Keep its remaining coverage for reconciliation.
+      await journal.remove(entry.alarmId);
+      return alarms;
+    }
     const owner = cycleByNotificationId.get(id);
     if (
       owner &&

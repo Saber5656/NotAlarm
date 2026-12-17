@@ -392,10 +392,12 @@ describe('editAlarmDefinition', () => {
     const a1 = definition('a1');
     const h = harness([a1]);
     const original = h.gateway.listScheduledIds;
-    let calls = 0;
+    let oldSlotsFreed = false;
+    h.after((event) => event === 'cancel:a1-check-3', () => {
+      oldSlotsFreed = true;
+    });
     h.gateway.listScheduledIds = async () => {
-      calls += 1;
-      if (calls > 1) throw new Error('queue unreadable');
+      if (oldSlotsFreed) throw new Error('queue unreadable');
       return original();
     };
 
@@ -881,6 +883,171 @@ describe('recoverPendingAlarmEdit', () => {
     newCycles: [],
   };
 
+  test('failed old cancellation and journal removal cannot replay a rollback', async () => {
+    const a1 = definition('a1');
+    const h = harness([a1]);
+    h.failCancel.add('a1-main-1');
+    const remove = h.journal.remove;
+    h.journal.remove = async () => { throw new Error('remove failed'); };
+
+    await assert.rejects(editAlarmDefinition(h.input([a1])), { code: 'cancel_failed' });
+    assert.deepEqual(newIdsLeft(h.scheduled), []);
+
+    // Reproduce the empty queue at restart, independently of how it was emptied.
+    h.scheduled.clear();
+    h.failCancel.clear();
+    const recover = async () => {
+      const [entry] = await h.journal.load();
+      assert.ok(entry);
+      return recoverPendingAlarmEdit({ ...h.input([a1]), entry });
+    };
+    await assert.rejects(recover(), { message: 'remove failed' });
+    assert.deepEqual(h.saved, []);
+
+    h.journal.remove = remove;
+    assert.deepEqual(await recover(), [a1]);
+    assert.equal(h.journalEntries.size, 0);
+    assert.deepEqual(h.saved, []);
+  });
+
+  test('failed rollback direction write leaves replacements scheduled', async () => {
+    const a1 = definition('a1');
+    const h = harness([a1]);
+    h.failCancel.add('a1-main-1');
+    h.failJournalSave = (entry) =>
+      entry.stage === 'scheduling' && h.journalEntries.get('a1')?.stage === 'replacing';
+
+    await assert.rejects(editAlarmDefinition(h.input([a1])), {
+      code: 'rollback_incomplete',
+      rolledBack: false,
+    });
+    assert.deepEqual(newIdsLeft(h.scheduled).sort(), [...NEW_MAINS].sort());
+    assert.equal(h.journalEntries.get('a1')?.stage, 'replacing');
+    assert.deepEqual(h.saved, []);
+  });
+
+  for (const problem of ['missing', 'unreadable', 'near deadline']) {
+    test(`two restarts preserve remaining old coverage after partial cleanup with ${problem} replacements`, async () => {
+      const a1 = definition('a1');
+      const h = harness([a1]);
+      const newCycles = [cycle('a1', 7), cycle('a1', 8)];
+      const entry: PendingAlarmEdit = {
+        ...entryBase,
+        stage: 'replacing',
+        oldNotificationIds: OLD_IDS('a1').filter((id) => id !== 'a1-main-1'),
+        newNotificationIds: newCycles.map((c) => c.mainAlarmId),
+        newCycles,
+      };
+      h.scheduled.delete('a1-main-1');
+      h.scheduled.add(newCycles[0].mainAlarmId);
+      if (problem === 'unreadable') {
+        h.scheduled.add(newCycles[1].mainAlarmId);
+        h.gateway.listScheduledIds = async () => { throw new Error('queue unreadable'); };
+      } else if (problem === 'near deadline') {
+        h.clock = newCycles[0].dueAtMs - 1_000;
+      }
+      h.journalEntries.set('a1', entry);
+      const before = new Set(h.scheduled);
+      const recover = async () => {
+        const [pending] = await h.journal.load();
+        assert.ok(pending);
+        return recoverPendingAlarmEdit({ ...h.input([a1]), entry: pending });
+      };
+
+      if (problem === 'missing') {
+        const remove = h.journal.remove;
+        h.journal.remove = async () => { throw new Error('remove failed'); };
+        await assert.rejects(recover(), { message: 'remove failed' });
+        assert.equal(h.journalEntries.get('a1')?.stage, 'scheduling');
+        before.delete(newCycles[0].mainAlarmId);
+        assert.deepEqual(h.scheduled, before);
+        h.journal.remove = remove;
+        assert.deepEqual(await recover(), [a1]);
+        assert.deepEqual(await h.journal.load(), []);
+      } else {
+        for (let restart = 0; restart < 2; restart += 1) {
+          await assert.rejects(recover(), { rolledBack: false });
+          assert.deepEqual(await h.journal.load(), [entry]);
+        }
+      }
+      assert.deepEqual(h.scheduled, before);
+      assert.deepEqual(h.saved, []);
+    });
+  }
+
+  test('a committed edit with a missing replacement releases the journal without cancelling coverage', async () => {
+    const newCycles = [cycle('a1', 7), cycle('a1', 8)];
+    const old = cycle('a1', 3);
+    const entry: PendingAlarmEdit = {
+      ...entryBase,
+      stage: 'replacing',
+      oldNotificationIds: [old.mainAlarmId],
+      newNotificationIds: newCycles.map((c) => c.mainAlarmId),
+      newCycles,
+    };
+    const a1 = definition('a1', {
+      hour: entry.hour,
+      minute: entry.minute,
+      repeat: entry.repeat,
+      cycles: [old, ...newCycles],
+    });
+    const h = harness([a1]);
+    h.scheduled.delete(newCycles[1].mainAlarmId);
+    h.journalEntries.set('a1', entry);
+    const before = new Set(h.scheduled);
+
+    assert.deepEqual(await recoverPendingAlarmEdit({ ...h.input([a1]), entry }), [a1]);
+    assert.deepEqual(h.scheduled, before);
+    assert.deepEqual(h.saved, []);
+    assert.deepEqual(await h.journal.load(), []);
+  });
+
+  test('keeps remaining originals if a replacement disappears during replay cleanup', async () => {
+    const a1 = definition('a1');
+    const h = harness([a1]);
+    const replacement = cycle('a1', 7);
+    const entry: PendingAlarmEdit = {
+      ...entryBase,
+      stage: 'replacing',
+      newNotificationIds: [replacement.mainAlarmId],
+      newCycles: [replacement],
+    };
+    h.journalEntries.set('a1', entry);
+    h.scheduled.add(replacement.mainAlarmId);
+    h.after(
+      (event) => event === 'cancel:a1-main-1',
+      () => h.scheduled.delete(replacement.mainAlarmId),
+    );
+
+    const result = await recoverPendingAlarmEdit({ ...h.input([a1]), entry });
+    assert.equal(result[0].hour, entry.hour);
+    assert.ok(result[0].cycles.some((c) => c.mainAlarmId === replacement.mainAlarmId));
+    assert.ok(!h.scheduled.has('a1-main-1'));
+    for (const id of OLD_IDS('a1').filter((id) => id !== 'a1-main-1')) {
+      assert.ok(h.scheduled.has(id), id);
+    }
+    assert.deepEqual(await h.journal.load(), []);
+  });
+
+  test('an unreadable queue after the first old cancel preserves the replacements', async () => {
+    const a1 = definition('a1');
+    const h = harness([a1]);
+    const cancel = h.gateway.cancelScheduled;
+    h.gateway.cancelScheduled = async (id) => {
+      await cancel(id);
+      if (id === 'a1-main-1') {
+        h.gateway.listScheduledIds = async () => { throw new Error('queue unreadable'); };
+        throw new Error('cancellation outcome unknown');
+      }
+    };
+
+    await assert.rejects(editAlarmDefinition(h.input([a1])), { rolledBack: false });
+    assert.deepEqual(newIdsLeft(h.scheduled).sort(), [...NEW_MAINS].sort());
+    assert.ok(h.scheduled.has('a1-main-2'));
+    assert.equal(h.journalEntries.get('a1')?.stage, 'replacing');
+    assert.deepEqual(h.saved, []);
+  });
+
   test('a crash while scheduling cancels the partial new ids and leaves the old alarm', async () => {
     const a1 = definition('a1');
     const h = harness([a1]);
@@ -954,6 +1121,7 @@ describe('recoverPendingAlarmEdit', () => {
       newCycles: [cycle('a1', 7)],
     };
     h.journalEntries.set('a1', entry);
+    h.scheduled.add(entry.newCycles[0].mainAlarmId);
 
     await assert.rejects(
       recoverPendingAlarmEdit({
@@ -984,6 +1152,7 @@ describe('recoverPendingAlarmEdit', () => {
     };
     h.journalEntries.set('a1', entry);
     h.clock = a1.cycles[0].dueAtMs + 1;
+    for (const c of newCycles) h.scheduled.add(c.mainAlarmId);
 
     const result = await recoverPendingAlarmEdit({
       alarms: [a1],
@@ -1256,6 +1425,7 @@ describe('PR40 review fixes', () => {
       newCycles,
     };
     h.journalEntries.set('a1', entry);
+    h.scheduled.add(newCycles[0].mainAlarmId);
     // Still in the future when recovery starts; due once the checkpoint ends.
     const result = await recoverPendingAlarmEdit(
       recoverInput(h, [a1], entry, async (next) => {

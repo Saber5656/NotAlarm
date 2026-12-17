@@ -407,6 +407,7 @@ test('restart recovery after an interrupted edit keeps the snoozed occurrence an
   });
   seed([definition([snoozedCycle])]);
   // The OS lost the snooze (and the old main already fired).
+  queue.ids.add('new-main');
   const entry: PendingAlarmEdit = {
     alarmId: 'a1',
     stage: 'replacing',
@@ -460,7 +461,7 @@ test('restart recovery after an interrupted edit keeps the snoozed occurrence an
 
   const outcome = await settled(snoozeService.recover(), 'recover');
   assert.deepEqual(outcome.rearmed, ['c1']);
-  assert.deepEqual([...queue.ids], ['snooze-1']);
+  assert.deepEqual([...queue.ids], ['new-main', 'snooze-1']);
   assert.equal(queue.scheduleCalls, 1);
 });
 
