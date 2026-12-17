@@ -1023,7 +1023,9 @@ describe('recoverPendingAlarmEdit', () => {
     assert.equal(result[0].hour, entry.hour);
     assert.ok(result[0].cycles.some((c) => c.mainAlarmId === replacement.mainAlarmId));
     assert.ok(!h.scheduled.has('a1-main-1'));
-    for (const id of OLD_IDS('a1').filter((id) => id !== 'a1-main-1')) {
+    assert.ok(!h.scheduled.has('a1-check-1'));
+    assert.ok(!result[0].cycles.some((c) => c.mainAlarmId === 'a1-main-1'));
+    for (const id of OLD_IDS('a1').filter((id) => !id.endsWith('-1'))) {
       assert.ok(h.scheduled.has(id), id);
     }
     assert.deepEqual(await h.journal.load(), []);
@@ -1761,4 +1763,214 @@ describe('the edit plan zone is captured with the synchronous due-time calculati
       assertPlannedIn(result, 'Asia/Tokyo');
     });
   });
+});
+
+test('a delivered replacement is adopted after the edit journal confirmed old main removal', async () => {
+  const repeat = makeAlarmRepeat('today', NOW);
+  const original = cycle('a1', 1, 'armed', NOW + 3_600_000);
+  const replacement = cycle('a1', 2, 'armed', NOW + 600_000);
+  for (const elapsed of [0, 1_000, 31 * 60_000]) {
+    const before = definition('a1', { hour: 13, repeat, cycles: [original] });
+    const h = harness([before]);
+    h.scheduled.delete(original.mainAlarmId);
+    const entry: PendingAlarmEdit = {
+      alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 10,
+      repeat, oldNotificationIds: [original.checkInNotificationId!],
+      newNotificationIds: [replacement.mainAlarmId], newCycles: [replacement],
+    };
+    h.journalEntries.set('a1', entry);
+    const recovered = await recoverPendingAlarmEdit({
+      alarms: [before], entry, gateway: h.gateway, journal: h.journal,
+      now: () => replacement.dueAtMs + elapsed,
+      checkpoint: async (next) => { h.saved.push(next); },
+    });
+    assert.deepEqual(recovered[0].cycles.map((c) => c.cycleId), [replacement.cycleId]);
+    assert.equal(h.saved[0][0].minute, 10);
+    assert.equal(h.journalEntries.size, 0);
+    assert.equal(h.scheduled.has(original.checkInNotificationId!), false);
+  }
+});
+
+test('an elapsed replacement survives a missing future main without removing old coverage', async () => {
+  const original = definition('a1');
+  const h = harness([original]);
+  const [released, ...pending] = original.cycles;
+  h.scheduled.delete(released.mainAlarmId);
+  const delivered = cycle('a1', 4, 'armed', NOW + 60_000);
+  const missing = cycle('a1', 5, 'armed', NOW + DAY);
+  const verified = cycle('a1', 6, 'armed', NOW + 2 * DAY);
+  h.scheduled.add(verified.mainAlarmId);
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: original.repeat,
+    oldNotificationIds: [
+      released.checkInNotificationId!,
+      ...pending.flatMap((item) => [item.mainAlarmId, item.checkInNotificationId!]),
+    ],
+    newNotificationIds: [delivered, missing, verified].map((item) => item.mainAlarmId),
+    newCycles: [delivered, missing, verified],
+  };
+  h.journalEntries.set('a1', entry);
+  const recovered = await recoverPendingAlarmEdit({
+    alarms: [original], entry, gateway: h.gateway, journal: h.journal,
+    now: () => delivered.dueAtMs + 1,
+    checkpoint: async (next) => { h.saved.push(next); },
+  });
+  assert.deepEqual(new Set(recovered[0].cycles.map((item) => item.cycleId)),
+    new Set([delivered, verified, ...pending].map((item) => item.cycleId)));
+  assert.ok(pending.every((item) => h.scheduled.has(item.mainAlarmId)));
+  assert.ok(pending.every((item) => h.scheduled.has(item.checkInNotificationId!)));
+  assert.equal(h.scheduled.has(released.checkInNotificationId!), false);
+  assert.equal(h.saved.length, 1);
+  assert.equal(h.journalEntries.size, 0);
+});
+
+test('replay after the partial checkpoint cleans only abandoned replacement check-ins', async () => {
+  const delivered = cycle('a1', 4, 'armed', NOW + 60_000);
+  const missing = cycle('a1', 5, 'armed', NOW + DAY);
+  const retained = cycle('a1', 6, 'armed', NOW + 2 * DAY);
+  const current = definition('a1', { cycles: [delivered, retained] });
+  const h = harness([current]);
+  h.scheduled.delete(delivered.mainAlarmId);
+  h.scheduled.add(missing.checkInNotificationId!);
+  h.scheduled.add('released-original-check');
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: current.repeat, oldNotificationIds: ['released-original-check'],
+    newNotificationIds: [delivered, missing, retained].flatMap((item) =>
+      [item.mainAlarmId, item.checkInNotificationId!]),
+    newCycles: [delivered, missing, retained],
+  };
+  h.journalEntries.set('a1', entry);
+  await recoverPendingAlarmEdit({
+    alarms: [current], entry, gateway: h.gateway, journal: h.journal,
+    now: () => delivered.dueAtMs + 1, checkpoint: async () => assert.fail(),
+  });
+  assert.equal(h.scheduled.has(missing.checkInNotificationId!), false);
+  assert.equal(h.scheduled.has('released-original-check'), false);
+  assert.equal(h.scheduled.has(retained.checkInNotificationId!), true);
+  assert.equal(h.scheduled.has(retained.mainAlarmId), true);
+  assert.equal(h.journalEntries.size, 0);
+});
+
+test('an elapsed replacement is recovered when old cancellation preceded its journal update', async () => {
+  const original = cycle('a1', 1);
+  const delivered = cycle('a1', 2, 'armed', NOW + 10_000);
+  const current = definition('a1', { cycles: [original] });
+  const h = harness([current]);
+  h.scheduled.delete(original.mainAlarmId);
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: current.repeat,
+    oldNotificationIds: [original.mainAlarmId, original.checkInNotificationId!],
+    newNotificationIds: [delivered.mainAlarmId], newCycles: [delivered],
+  };
+  const result = await recoverPendingAlarmEdit({
+    alarms: [current], entry, gateway: h.gateway, journal: h.journal,
+    now: () => delivered.dueAtMs + 1, checkpoint: async (next) => { h.saved.push(next); },
+  });
+  assert.ok(result[0].cycles.some((item) => item.cycleId === delivered.cycleId));
+  assert.ok(h.saved[0][0].cycles.some((item) => item.cycleId === original.cycleId));
+});
+
+test('a disappearing main during checkpoint still cleans released original check-ins', async () => {
+  const old = cycle('a1', 1);
+  const replacement = cycle('a1', 2);
+  const current = definition('a1', { cycles: [old] });
+  const h = harness([current]);
+  h.scheduled.delete(old.mainAlarmId);
+  h.scheduled.add(replacement.mainAlarmId);
+  h.scheduled.add(replacement.checkInNotificationId!);
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: current.repeat, oldNotificationIds: [old.checkInNotificationId!],
+    newNotificationIds: [replacement.mainAlarmId, replacement.checkInNotificationId!],
+    newCycles: [replacement],
+  };
+  const result = await recoverPendingAlarmEdit({
+    alarms: [current], entry, gateway: h.gateway, journal: h.journal, now: () => NOW,
+    checkpoint: async () => { h.scheduled.delete(replacement.mainAlarmId); },
+  });
+  assert.equal(h.scheduled.has(old.checkInNotificationId!), false);
+  assert.equal(h.scheduled.has(replacement.checkInNotificationId!), true);
+  assert.equal(result[0].cycles[0].cycleId, replacement.cycleId);
+});
+
+test('elapsed replacement evidence cannot authorize cancellation of surviving original mains', async () => {
+  const before = definition('a1');
+  const h = harness([before]);
+  const elapsed = cycle('a1', 4, 'armed', NOW + 60_000);
+  h.scheduled.delete(before.cycles[0].mainAlarmId);
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: before.repeat, oldNotificationIds: OLD_IDS('a1'),
+    newNotificationIds: [elapsed.mainAlarmId], newCycles: [elapsed],
+  };
+  const result = await recoverPendingAlarmEdit({
+    alarms: [before], entry, gateway: h.gateway, journal: h.journal,
+    now: () => elapsed.dueAtMs + 1, checkpoint: async (next) => { h.saved.push(next); },
+  });
+  assert.ok(result[0].cycles.some((item) => item.cycleId === elapsed.cycleId));
+  for (const original of before.cycles.slice(1)) {
+    assert.ok(h.scheduled.has(original.mainAlarmId));
+    assert.ok(h.scheduled.has(original.checkInNotificationId!));
+  }
+});
+
+for (const failProgress of [false, true]) {
+  test('a failed removal checkpoint replays durable progress with journal failure ' + failProgress, async () => {
+    const current = definition('a1');
+    const h = harness([current]);
+    const replacement = cycle('a1', 4);
+    const entry: PendingAlarmEdit = {
+      alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+      repeat: current.repeat, oldNotificationIds: OLD_IDS('a1'),
+      newNotificationIds: [replacement.mainAlarmId], newCycles: [replacement],
+    };
+    h.journalEntries.set('a1', entry);
+    h.scheduled.add(replacement.mainAlarmId);
+    h.after((event) => event === 'cancel:a1-main-1', () => h.scheduled.delete(replacement.mainAlarmId));
+    let stored = [current];
+    h.failJournalSave = (record) => failProgress && !!record.releasedMainIds?.length;
+    await assert.rejects(recoverPendingAlarmEdit({
+      ...h.input(stored), entry,
+      checkpoint: async (next) => {
+        if (!next[0].cycles.some((c) => c.mainAlarmId === 'a1-main-1')) {
+          throw new Error('interrupted');
+        }
+        stored = next;
+      },
+    }), /interrupted/);
+    const restarted = harness(stored);
+    restarted.scheduled.clear();
+    h.scheduled.forEach((id) => restarted.scheduled.add(id));
+    const [savedEntry] = await h.journal.load();
+    const restored = await recoverPendingAlarmEdit({
+      ...restarted.input(stored), entry: savedEntry,
+    });
+    assert.ok(!restored[0].cycles.some((item) => item.mainAlarmId === 'a1-main-1'));
+    assert.ok(!restarted.scheduled.has('a1-check-1'));
+    assert.ok(restarted.scheduled.has('a1-main-2'));
+    assert.ok(restarted.scheduled.has('a1-check-2'));
+  });
+}
+
+test('replacement lost during the pre-cancel write keeps the original main and check-in', async () => {
+  const original = definition('a1');
+  const h = harness([original]);
+  const replacement = cycle('a1', 4);
+  const entry: PendingAlarmEdit = {
+    alarmId: 'a1', stage: 'replacing', requestedAtMs: NOW, hour: 12, minute: 1,
+    repeat: original.repeat, oldNotificationIds: OLD_IDS('a1'),
+    newNotificationIds: [replacement.mainAlarmId], newCycles: [replacement],
+  };
+  h.scheduled.add(replacement.mainAlarmId);
+  const save = h.journal.save;
+  h.journal.save = async (record) => {
+    await save(record);
+    if (record.releasingMainId) h.scheduled.delete(replacement.mainAlarmId);
+  };
+  await recoverPendingAlarmEdit({ ...h.input([original]), entry });
+  for (const id of OLD_IDS('a1')) assert.ok(h.scheduled.has(id), id);
+  assert.deepEqual(cancelledIds(h.events), []);
 });

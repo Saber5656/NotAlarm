@@ -26,6 +26,10 @@ export interface PendingAlarmEdit {
   minute: number;
   repeat: AlarmRepeat;
   oldNotificationIds: string[];
+  /** Confirmed during replay but possibly still present in the saved definition. */
+  releasedMainIds?: string[];
+  /** Write-ahead proof that a specific removal was about to be attempted. */
+  releasingMainId?: string;
   newNotificationIds: string[];
   newCycles: StoredAlarm[];
 }
@@ -123,6 +127,9 @@ export function isPendingAlarmEdit(value: unknown): value is PendingAlarmEdit {
     entry.minute! <= 59 &&
     isAlarmRepeat(entry.repeat) &&
     isIdList(entry.oldNotificationIds) &&
+    (entry.releasedMainIds === undefined || isIdList(entry.releasedMainIds)) &&
+    (entry.releasingMainId === undefined ||
+      (typeof entry.releasingMainId === 'string' && entry.oldNotificationIds.includes(entry.releasingMainId))) &&
     isIdList(entry.newNotificationIds) &&
     Array.isArray(entry.newCycles) &&
     entry.newCycles.every(
@@ -698,15 +705,25 @@ export async function recoverPendingAlarmEdit(input: {
 
   const nowFn = input.now ?? Date.now;
   const journaledCycles = entry.newCycles.map(withTrustedOccurrenceMetadata);
-  const mainIds = journaledCycles.map((cycle) => cycle.mainAlarmId);
   const newCycleIds = new Set(journaledCycles.map((cycle) => cycle.cycleId));
   const applied = target.cycles.some((cycle) => newCycleIds.has(cycle.cycleId));
   const scheduled = await requireScheduledIds(gateway);
-  if (!hasReplacementMains(scheduled, mainIds)) {
-    if (applied) {
-      await journal.remove(entry.alarmId);
-      return input.alarms;
-    }
+  // A delivered replacement leaves the queue. The replacing journal is
+  // durable before the first cancellation, but cancellation progress can
+  // lag behind it. Keep uncertain originals in pendingOld until proven safe.
+  const recoveredAtMs = nowFn();
+  const missingOriginal = !applied && target.cycles.some((cycle) =>
+    cycle.dueAtMs > entry.requestedAtMs &&
+    !scheduled.has(cycle.mainAlarmId),
+  );
+  const isElapsedReplacement = (cycle: StoredAlarm) =>
+    missingOriginal && cycle.dueAtMs <= recoveredAtMs;
+  const canAdopt = (cycle: StoredAlarm) =>
+    scheduled.has(cycle.mainAlarmId) || isElapsedReplacement(cycle);
+  // Only a verified reservation can justify cancelling anything else.
+  const mainIds = journaledCycles.map((cycle) => cycle.mainAlarmId);
+  const incomplete = !hasReplacementMains(scheduled, mainIds);
+  if (incomplete && !applied && !journaledCycles.some(isElapsedReplacement)) {
     const nowMs = nowFn();
     // A missing main near its deadline may already be delivering. A queued
     // replacement at its deadline must also be left alone.
@@ -735,7 +752,7 @@ export async function recoverPendingAlarmEdit(input: {
 
   let alarms = input.alarms;
   if (!applied) {
-    const newCycles = journaledCycles.map((cycle) =>
+    const newCycles = journaledCycles.filter(canAdopt).map((cycle) =>
       cycle.checkInNotificationId && !scheduled.has(cycle.checkInNotificationId)
         ? withoutCheckIn(cycle)
         : cycle,
@@ -753,6 +770,45 @@ export async function recoverPendingAlarmEdit(input: {
     });
     await input.checkpoint(alarms);
   }
+
+  const released = new Set(entry.releasedMainIds);
+  const attempted = target.cycles.find((cycle) => cycle.mainAlarmId === entry.releasingMainId);
+  // A failed progress write can leave only the pre-cancel record. Absence
+  // after the deadline might instead mean delivery, so preserve that cycle.
+  if (attempted && attempted.dueAtMs > recoveredAtMs && !scheduled.has(attempted.mainAlarmId)) {
+    released.add(attempted.mainAlarmId);
+  }
+  if (applied && released.size > 0) {
+    const cycles = target.cycles.filter((cycle) =>
+      !released.has(cycle.mainAlarmId) || scheduled.has(cycle.mainAlarmId) ||
+      newCycleIds.has(cycle.cycleId) || cycle.snooze ||
+      !entry.oldNotificationIds.includes(cycle.mainAlarmId),
+    );
+    if (cycles.length !== target.cycles.length) {
+      alarms = replaceDefinition(alarms, { ...target, cycles });
+      await input.checkpoint(alarms);
+    }
+  }
+
+  async function finishPartial(queue: ReadonlySet<string>) {
+    // The checkpoint can drop both released originals and unavailable
+    // replacements. On retry, use the saved IDs as the source of truth.
+    // A retained main or check-in must never enter the cleanup journal.
+    const retained = new Set(alarms.flatMap((alarm) =>
+      alarm.cycles.flatMap((cycle) => [cycle.mainAlarmId, cycle.checkInNotificationId]),
+    ));
+    const unused = [...new Set([
+      ...entry.oldNotificationIds,
+      ...journaledCycles.map((cycle) => cycle.checkInNotificationId),
+    ])].filter((id): id is string => !!id && !retained.has(id) && queue.has(id));
+    if (unused.length > 0) {
+      await rollbackReplacement(entry, unused, journal, gateway);
+    }
+    await journal.remove(entry.alarmId);
+    return alarms;
+  }
+
+  if (incomplete) return finishPartial(scheduled);
 
   const cycleByNotificationId = new Map<string, StoredAlarm>();
   for (const cycle of pendingOld) {
@@ -775,12 +831,12 @@ export async function recoverPendingAlarmEdit(input: {
     ]);
   const cancelledOldMains = new Set<string>();
   const failed: string[] = [];
+  let interrupted: ReadonlySet<string> | undefined;
   for (const id of entry.oldNotificationIds) {
     const current = await requireScheduledIds(gateway);
     if (!hasReplacementMains(current, mainIds)) {
-      // The edit is checkpointed. Keep its remaining coverage for reconciliation.
-      await journal.remove(entry.alarmId);
-      return alarms;
+      interrupted = current;
+      break;
     }
     const owner = cycleByNotificationId.get(id);
     const main = owner && id === owner.mainAlarmId ? owner : undefined;
@@ -795,11 +851,24 @@ export async function recoverPendingAlarmEdit(input: {
       cancelledOldMains.add(main.cycleId);
       continue;
     }
+    if (main) {
+      // Do not perform a destructive native operation without a durable intent.
+      await journal.save({ ...entry, releasingMainId: id, releasedMainIds: [...released] });
+      const verified = await requireScheduledIds(gateway);
+      if (!hasReplacementMains(verified, mainIds)) {
+        interrupted = verified;
+        break;
+      }
+      if (isDueLive(main, nowFn())) continue;
+    }
     try {
       await gateway.cancelScheduled(id);
       if (main && !isDueLive(main, nowFn())) {
         cancelledOldMains.add(main.cycleId);
         confirmed.add(proofKey(main));
+        released.add(id);
+        // Recovery itself can be interrupted before its next checkpoint.
+        await tryJournal(() => journal.save({ ...entry, releasingMainId: undefined, releasedMainIds: [...released] }));
       }
     } catch {
       failed.push(id);
@@ -819,9 +888,10 @@ export async function recoverPendingAlarmEdit(input: {
       confirmed.delete(proofKey(cycle));
     }
   }
+  if (interrupted) return finishPartial(interrupted);
   if (failed.length > 0) {
     await tryJournal(() =>
-      journal.save({ ...entry, oldNotificationIds: failed }),
+      journal.save({ ...entry, releasingMainId: undefined, oldNotificationIds: failed }),
     );
     throw new AlarmEditError('cancel_failed', 'EDIT_CLEANUP_INCOMPLETE', false);
   }
