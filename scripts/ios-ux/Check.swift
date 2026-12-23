@@ -77,13 +77,26 @@ final class Check: XCTestCase {
     start()
     shot("01-home")
     let footer = target("bedside-guidance")
-    for _ in 0..<5 {
-      if footer.exists && footer.frame.maxY < app.frame.maxY && footer.isHittable { break }
-      app.swipeUp()
+    XCTAssertTrue(footer.waitForExistence(timeout: 5))
+    // At standard size the guidance is outside any scrollable content.
+    let scroller = app.scrollViews.containing(.any, identifier: "bedside-guidance").firstMatch
+    let viewport = scroller.exists ? scroller.frame : app.frame
+    let bounds = viewport.insetBy(dx: -1, dy: -1)
+    for _ in 0..<6 {
+      if bounds.contains(footer.frame) && footer.isHittable { break }
+      // A full flick can skip the first lines. Drag toward the center without inertia.
+      let delta = (footer.frame.midY - viewport.midY) / app.frame.height
+      let distance = min(0.50, max(0.10, abs(delta)))
+      let startY: CGFloat = delta > 0 ? 0.78 : 0.22
+      let endY = startY + (delta > 0 ? -distance : distance)
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: startY)).press(
+        forDuration: 0.1,
+        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: endY)),
+        withVelocity: .slow, thenHoldForDuration: 0.35)
     }
     shot("02-guidance")
-    XCTAssertTrue(footer.exists && footer.isHittable)
-    XCTAssertLessThanOrEqual(footer.frame.maxY, app.frame.maxY)
+    XCTAssertTrue(footer.isHittable)
+    XCTAssertTrue(bounds.contains(footer.frame), "Guidance clipped: \(footer.frame) in \(viewport)")
     XCTAssertTrue(footer.label.contains("充電") && footer.label.contains("画面ロック"))
   }
   func choose(_ name: String, expected: String) {
