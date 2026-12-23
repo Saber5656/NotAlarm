@@ -1,9 +1,12 @@
 # Dependency security: current status and historical assessment
 
-## Current status (2026-12-14)
+## Current status (2026-12-23)
 
 Expo SDK 57 を維持し、`expo@57.0.34` / `@expo/cli@57.0.35` / `node-forge@1.4.4` に更新しました。新しい lockfile から `npm ci` した状態の `npm audit` は **0 件**です。`security/advisory-exceptions.json` は空で、新しい finding は重大度を問わず security gate が拒否します。空の `via` や循環する伝播情報を持つ finding、不正な audit report も成功として扱いません。
 
+- 12月23日の再検査では [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp) が `plist@3.1.1` と上位の依存関係に伝播し、計12件の指摘になりました。これは報告の件数です。アプリ上での発生は確認していません。
+- `simple-plist@1.3.1` の XML 処理に限り、同じ SDK で使用中の `@expo/plist@0.8.2` を npm alias で指定しました。バイナリ処理は引き続き `bplist-parser` が担当します。`plist@5.2.2` への直接更新は、プロジェクトの `tsx/cjs` 環境で `simple-plist` から `parse` を呼べなかったため採用しませんでした。
+- `tests/xcodePlist.test.ts` は `xcode` から解決される `simple-plist` で、XML とバイナリの `.xccurrentversion` からモデル名を読み取れることを検査します。XML の辞書にはプロトタイプがありません。`xcode@4.0.0` が参照する `_XCCurrentVersionName` の値で互換性を確認します。
 - `node-forge` は旧 advisory の影響範囲（`<=1.4.0`）より新しい版になり、現在の audit から解消しています。
 - [braces の advisory](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) は 2026-10-23 に撤回されました。旧例外の期限延長や新たなリスク受容は行っていません。
 - `@expo/fingerprint@0.20.17` のみに `glob@14.0.9` / `minimatch@11.0.13` の npm override を適用しました。[glob](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) と [minimatch](https://github.com/advisories/GHSA-g3hv-75wg-m249) の修正版を使い、Expo の SDK メジャーや配布方式は変えていません。

@@ -48,6 +48,9 @@
     "@expo/fingerprint": {
       "glob": "14.0.9",
       "minimatch": "11.0.13"
+    },
+    "simple-plist": {
+      "plist": "npm:@expo/plist@0.8.2"
     }
   }
 }
