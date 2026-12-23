@@ -8,7 +8,9 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 
 2026-12-24 に正式名称を **AlreadyUp** に決定した。本番ビルドでは `ALREADYUP_APP_NAME=AlreadyUp` を指定する。検証用の表示名は引き続き `AlreadyUp Preview` とする。Apple 側での名称の利用可否は登録前に確認する。
 
-1. 本番の識別子が決まるまでは、内部検証用の `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。検証用 ID を Apple に登録しない。
+2026-12-24 に UX の確認が完了し、本人の iPhone でのテストに限り `app.alreadyup.devicetest` の Apple Developer 登録と既存の開発用証明書での署名が承認された。正式な Bundle ID と SKU は未決定。審査送信には改めて本人の確認が必要。
+
+1. 署名前の検証には `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。`app.alreadyup.prototype.preview` は Apple に登録しない。署名して本人の iPhone に入れる場合のみ `device-test` を指定する。
 2. 検証用アーカイブと申請資料の準備後に、所有者が修正後の UI と機能を確認し、識別子・SKU を決定する。承認した素材と公開 URL をそろえ、アプリ内からプライバシーポリシーにアクセスできることを確認する。
 3. 所有者の確認後に、登録と本番ビルドへ進む。[Apple の登録手順](https://developer.apple.com/jp/help/app-store-connect/create-an-app-record/add-a-new-app/)に沿い、対象チームと App ID を照合する。承認済みの値で `production` を生成し、署名済みの候補を検証する。価格と課金設定を再確認し、[手動リリース](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/)に設定する。
 4. 同じ候補の実機受け入れ記録を残し、対象バージョンとビルド番号を所有者に提示する。その候補の審査送信について所有者から明示的な承認を得るまで送信しない。審査通過後も公開には別の指示が必要。
@@ -19,9 +21,22 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 |---|---|---|
 | 未設定 / `development` | `app.alreadyup.prototype`（現状維持） | Expo Go での開発 |
 | `preview` | `app.alreadyup.prototype.preview` | 内部確認用の分離。ストア配布不可 |
+| `device-test` | iOS は `app.alreadyup.devicetest`。Android の設定値は `preview` と同じ | 本人の iPhone 専用。表示名は AlreadyUp Preview。ストア配布不可 |
 | `production` | 所有者が環境変数で与えた値のみ | 本番候補。入力が不足・不正なら設定読み込み時に失敗する |
 
 未知の `APP_VARIANT` は development へ戻さずエラーにする。
+
+## iPhone 専用の実機テスト
+
+新しい作業コピーで `npm ci` の後に以下を実行する。生成した iOS プロジェクトはローカルの検証にのみ使う。
+
+```sh
+export APP_VARIANT=device-test
+npx expo config --type public
+npx expo prebuild --platform ios
+```
+
+ビルド時にも同じ環境変数を指定し、Xcode の Release 構成で既存の Apple Development 証明書と対象 iPhone を含む開発用プロファイルを使う。生成後のアプリと同梱の Expo 設定の両方で `app.alreadyup.devicetest` を確認する。署名を検証して対象端末にだけインストールし、[実機の確認手順](DEVICE_TEST.md)に従う。チーム、端末識別子、証明書やプロファイルを Git に保存しない。
 
 ## production の必須入力（`.env.example` 参照、Git には空欄のみ）
 
@@ -29,7 +44,7 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 
 任意: `ALREADYUP_EAS_OWNER`（ローカル production ビルドに EAS は不要。前後空白を除去し、設定されている場合のみ `owner` に入れる）。
 
-拒否するもの: 未設定・空白、`prototype` を含む識別子、形式不正の識別子、https 以外・URL として不正・`example.com`/`localhost` 等のプレースホルダホストの URL（形式検証のみ。実在・到達性は確認しない）、`ALREADYUP_ASSETS_APPROVED` が `true` 以外。プライバシー/サポート URL は `extra.privacyPolicyUrl` / `extra.supportUrl` に入る。
+拒否するもの: 未設定・空白、`prototype` を含む識別子、iOS の実機専用 ID（大文字小文字を区別しない）、形式不正の識別子、https 以外・URL として不正・`example.com`/`localhost` 等のプレースホルダホストの URL（形式検証のみ。実在・到達性は確認しない）、`ALREADYUP_ASSETS_APPROVED` が `true` 以外。プライバシー/サポート URL は `extra.privacyPolicyUrl` / `extra.supportUrl` に入る。
 
 確認: `APP_VARIANT=production npx expo config --type public`（入力なしでエラーになること）。
 

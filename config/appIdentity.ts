@@ -2,8 +2,9 @@
 // the owner (environment); nothing here invents an identity or URL.
 
 export const PROTOTYPE_IDENTIFIER = 'app.alreadyup.prototype';
+const DEVICE_TEST_IDENTIFIER = 'app.alreadyup.devicetest';
 
-export type AppProfile = 'development' | 'preview' | 'production';
+export type AppProfile = 'development' | 'preview' | 'device-test' | 'production';
 
 export type AppIdentity = {
   profile: AppProfile;
@@ -68,21 +69,25 @@ export function resolveAppIdentity(env: Env): AppIdentity {
       androidPackage: PROTOTYPE_IDENTIFIER,
     };
   }
-  if (variant === 'preview') {
+  if (variant === 'preview' || variant === 'device-test') {
     return {
-      profile: 'preview',
+      profile: variant,
       name: 'AlreadyUp Preview',
-      iosBundleIdentifier: `${PROTOTYPE_IDENTIFIER}.preview`,
+      iosBundleIdentifier:
+        variant === 'device-test' ? DEVICE_TEST_IDENTIFIER : `${PROTOTYPE_IDENTIFIER}.preview`,
       androidPackage: `${PROTOTYPE_IDENTIFIER}.preview`,
     };
   }
   if (variant !== 'production') {
     throw new Error(
-      `APP_VARIANT must be development, preview or production (got "${variant}").`,
+      `APP_VARIANT must be development, preview, device-test or production (got "${variant}").`,
     );
   }
   const name = required(env, 'ALREADYUP_APP_NAME');
   const iosBundleIdentifier = identifier(env, 'ALREADYUP_IOS_BUNDLE_ID', IOS_BUNDLE_ID);
+  if (iosBundleIdentifier.toLowerCase() === DEVICE_TEST_IDENTIFIER) {
+    throw new Error('ALREADYUP_IOS_BUNDLE_ID is reserved for the device-test profile.');
+  }
   const androidPackage = identifier(env, 'ALREADYUP_ANDROID_PACKAGE', ANDROID_PACKAGE);
   // Optional: a local production build does not need EAS.
   const owner = env.ALREADYUP_EAS_OWNER?.trim() || undefined;

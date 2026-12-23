@@ -34,6 +34,22 @@ test('preview is separated from development and production', () => {
   assert.match(id.iosBundleIdentifier, /\.preview$/);
 });
 
+test('device-test isolates iOS signing and ignores production settings', () => {
+  const id = resolveAppIdentity({ ...owner, APP_VARIANT: 'device-test' });
+  assert.deepEqual(id, {
+    profile: 'device-test',
+    name: 'AlreadyUp Preview',
+    iosBundleIdentifier: 'app.alreadyup.devicetest',
+    androidPackage: resolveAppIdentity({ APP_VARIANT: 'preview' }).androidPackage,
+  });
+});
+
+test('production refuses the reserved iPhone test identifier', () => {
+  for (const value of ['app.alreadyup.devicetest', ' App.AlreadyUp.DeviceTest ']) {
+    assert.throws(() => prod({ ALREADYUP_IOS_BUNDLE_ID: value }), /device-test/);
+  }
+});
+
 test('production uses owner supplied values only', () => {
   const id = prod();
   assert.equal(id.iosBundleIdentifier, 'org.acme.wake');
