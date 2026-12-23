@@ -6,9 +6,11 @@
 
 SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルドの作成、署名、App Store Connect への登録まで準備する。今回に限った所有者の承認で、追加費用、契約同意、審査送信、一般公開は含まない。SDK メジャー変更、Android 配布、開発環境全体の移行にも適用しない。
 
-1. 正式名称の決定前は、内部検証用の `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。検証用 ID を Apple に登録しない。
-2. 検証用アーカイブと申請資料の準備後に、所有者が正式名称・識別子・SKU を決定し、UI と機能を最終確認する。承認した素材と公開 URL をそろえ、アプリ内からプライバシーポリシーにアクセスできることを確認する。
-3. 正式名称と識別子の決定後に、登録と本番ビルドへ進む。[Apple の登録手順](https://developer.apple.com/jp/help/app-store-connect/create-an-app-record/add-a-new-app/)に沿い、対象チームと App ID を照合する。承認済みの値で `production` を生成し、署名済みの候補を検証する。価格と課金設定を再確認し、[手動リリース](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/)に設定する。
+2026-12-24 に正式名称を **AlreadyUp** に決定した。本番ビルドでは `ALREADYUP_APP_NAME=AlreadyUp` を指定する。検証用の表示名は引き続き `AlreadyUp Preview` とする。Apple 側での名称の利用可否は登録前に確認する。
+
+1. 本番の識別子が決まるまでは、内部検証用の `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。検証用 ID を Apple に登録しない。
+2. 検証用アーカイブと申請資料の準備後に、所有者が修正後の UI と機能を確認し、識別子・SKU を決定する。承認した素材と公開 URL をそろえ、アプリ内からプライバシーポリシーにアクセスできることを確認する。
+3. 所有者の確認後に、登録と本番ビルドへ進む。[Apple の登録手順](https://developer.apple.com/jp/help/app-store-connect/create-an-app-record/add-a-new-app/)に沿い、対象チームと App ID を照合する。承認済みの値で `production` を生成し、署名済みの候補を検証する。価格と課金設定を再確認し、[手動リリース](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/)に設定する。
 4. 同じ候補の実機受け入れ記録を残し、対象バージョンとビルド番号を所有者に提示する。その候補の審査送信について所有者から明示的な承認を得るまで送信しない。審査通過後も公開には別の指示が必要。
 
 ## プロファイル
@@ -34,7 +36,7 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 ## 所有者の決定待ち（未決。エージェントは値を作らない）
 
 - [ ] 所有主体（EAS owner / Apple・Google 開発者アカウント）
-- [ ] 正式な bundle identifier / Android package / 表示名
+- [ ] 正式な bundle identifier / Android package
 - [ ] 公開プライバシーポリシー URL、サポート URL（公開状態・到達性は未確認）
 - [ ] ストア説明文・スクリーンショット・年齢区分
 - [ ] 識別子変更時の既存データ・通知・権限の移行方針
