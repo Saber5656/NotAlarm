@@ -69,9 +69,9 @@
 
 - owner 決定:「当面はアプリを画面に表示したまま充電して寝る運用を正式手順にし、監視中は画面を消さない。本番は自前ビルドへ移行」。
 - 理由: Expo Go 配布では、アプリを閉じる・画面がロックされるとアラームは main 通知の通知音1回だけになり、アプリ内のループ音と100歩の確認は動かない。
-- 実装済み: 鳴動中と、オンのアラームが24時間以内に監視周期を持つ間は、アプリ表示中に `expo-keep-awake` で画面を消さない（`src/bedsideMode.ts` の `shouldKeepScreenAwake`、docs/DESIGN.md 11.2）。メイン画面下部に「寝るときはアプリを画面に表示したまま充電してください」「画面ロック・アプリを閉じると通知音1回だけ・歩数確認なし」を、スクロールの外に固定し、追加フォームにも同じ案内を記載した。2行目と keep-awake 失敗時の警告は通知の配送状態に従い、通知・通知音がオフまたは確認できない間は通知音を約束しない（「…鳴りません」「…音が出ません」「…鳴るか確認できません」。`getBedsideGuidance`）。README に就寝時の手順を記載した。
+- 実装済み: 鳴動中と、オンのアラームが24時間以内に監視周期を持つ間は、アプリ表示中に `expo-keep-awake` で画面を消さない（`src/bedsideMode.ts` の `shouldKeepScreenAwake`、docs/DESIGN.md 11.2）。ホームに「寝るときはアプリを画面に表示したまま充電してください」「画面ロック・アプリを閉じると通知音1回だけ・歩数確認なし」と表示し、追加フォームにも同じ案内を記載した。通常は下端に固定し、大きい文字では状態カードと一覧の間に配置する。2行目と keep-awake 失敗時の警告は通知の配送状態に従い、通知・通知音がオフまたは確認できない間は通知音を約束しない（「…鳴りません」「…音が出ません」「…鳴るか確認できません」。`getBedsideGuidance`）。README に就寝時の手順を記載した。
 - 配布方式（Expo Go）と native config は変更していない。
-- 未解決: これは本番の鳴動保証ではない。手動ロック、ほかのアプリへの切替、着信などの中断、充電忘れ、消音・Focus・音量は防げない。実機での keep-awake 動作（BED-05。dev server ではセッション中ずっと画面が点いたままになるため、`npx expo start --no-dev --minify` の production bundle で確認する）は未確認。iPhone SE の表示（BED-06）では最大文字サイズで就寝案内が見切れたと監査で報告された（[DEVICE_TEST.md](DEVICE_TEST.md)）。本番リリースには、アプリを閉じていても鳴り続ける native alarm（AlarmKit / Critical Alerts / development build の検討を含む上記スコープ）が引き続き必須である。
+- 未解決: これは本番の鳴動保証ではない。手動ロック、ほかのアプリへの切替、着信などの中断、充電忘れ、消音・Focus・音量は防げない。実機での keep-awake 動作（BED-05。dev server ではセッション中ずっと画面が点いたままになるため、`npx expo start --no-dev --minify` の production bundle で確認する）は未確認。iPhone SE の最大文字サイズで就寝案内が見切れた問題（BED-06）は Simulator で全文を確認した。実機では再確認が必要（[DEVICE_TEST.md](DEVICE_TEST.md)）。本番リリースには、アプリを閉じていても鳴り続ける native alarm（AlarmKit / Critical Alerts / development build の検討を含む上記スコープ）が引き続き必須である。
 
 ### 受け入れ条件
 

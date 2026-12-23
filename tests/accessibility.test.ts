@@ -192,6 +192,65 @@ describe('large text and small screens', () => {
     assert.match(progress.slice(0, 200), /flexWrap: 'wrap'/);
   });
 
+  test('large-text bedside guidance scrolls after the status card and before the list', () => {
+    const home = read(OWNER.home);
+    const inline = home.indexOf('{screenScroll.guidanceInline ? guidance : null}');
+    const pinned = home.indexOf('{screenScroll.guidanceInline ? null : guidance}');
+    const frameEnd = home.indexOf('</ScreenFrame>');
+    assert.ok(inline !== -1 && inline < frameEnd, 'inline guidance is inside the frame');
+    assert.ok(pinned > frameEnd, 'pinned guidance is a sibling below the frame');
+    // The stop control always comes before the guidance, the list after it.
+    assert.ok(home.indexOf('<RingingCard') < inline);
+    assert.ok(home.indexOf('<SnoozedCard') < inline);
+    assert.ok(inline < home.indexOf('<AlarmListPanel'));
+  });
+
+  test('bedside guidance is never truncated, capped or drawn over the content', () => {
+    const footer = read(OWNER.footer);
+    assert.doesNotMatch(footer, /numberOfLines|maxFontSizeMultiplier|allowFontScaling=\{false\}/);
+    assert.doesNotMatch(footer, /position: 'absolute'|maxHeight|overflow: 'hidden'/);
+  });
+
+  test('a replacement warning starts at the top even for identical text and code', () => {
+    const banner = read('src/ui/NoticeBanner.tsx');
+    const scroll = banner.slice(banner.indexOf('<ScrollView'), banner.indexOf('</ScrollView>'));
+    assert.match(scroll, /ref=\{noticeScrollRef\}/);
+    assert.match(banner, /noticeScrollRef\.current\?\.scrollTo\(\{ y: 0, animated: false \}\);\s*\}, \[notice\]\)/);
+  });
+
+  test('a long notice at large text scrolls inside the screen and keeps its close button', () => {
+    const banner = read('src/ui/NoticeBanner.tsx');
+    const scroll = banner.indexOf('<ScrollView');
+    const scrollEnd = banner.indexOf('</ScrollView>');
+    assert.ok(scroll !== -1 && scrollEnd > scroll);
+    assert.match(banner.slice(scroll, scrollEnd), /maxHeight:/);
+    assert.ok(banner.indexOf('messages.notice.dismissHint') > scrollEnd);
+    assert.match(banner, /accessibilityHint=\{scrollsText \? undefined : messages.notice.dismissHint\}/);
+    assert.match(banner, /!scrollsText && \(\s*<View[^>]*styles\.swipeCue/);
+    // An upward drag must scroll the text, not dismiss the warning.
+    assert.match(banner, /!scrollsText &&\s+shouldCaptureNoticeSwipe\(/);
+  });
+
+  test('the alarm row and next-alarm header give their text the full width at large sizes', () => {
+    const list = read(OWNER.list);
+    assert.match(list, /largeText && styles\.listHeaderStacked/);
+    assert.match(list, /listHeaderStacked: \{\s*flexDirection: 'column',\s*alignItems: 'stretch'/);
+    const footer = list.slice(list.indexOf('  alarmCardFooter: {'));
+    assert.match(footer.slice(0, 200), /flexWrap: 'wrap'/);
+    const summary = list.slice(list.indexOf('  scheduleSummary: {'));
+    assert.match(summary.slice(0, 240), /flexBasis: 160/);
+    assert.match(list, /largeText && styles\.alarmCardFooterStacked/);
+    assert.match(list, /alarmCardFooterStacked: \{\s*flexDirection: 'column',\s*alignItems: 'stretch'/);
+    assert.match(list, /largeText && styles\.scheduleFullWidth/);
+    assert.match(list, /scheduleFullWidth: \{\s*flexBasis: 'auto'/);
+    const delivery = read(OWNER.deliveryCard);
+    assert.match(delivery, /largeText && styles\.deliveryWarningHeaderStacked/);
+    assert.match(delivery, /deliveryWarningHeaderStacked: \{\s*flexDirection: 'column',\s*alignItems: 'stretch'/);
+    assert.match(delivery, /largeText && styles\.deliveryWarningTitleStacked/);
+    assert.match(delivery, /deliveryWarningTitleStacked: \{\s*flexBasis: 'auto'/);
+    assert.match(read(OWNER.nextCard), /screenScroll\.scroll && styles\.nextAlarmHeaderStacked/);
+  });
+
   test('touch targets are at least 44pt for the small text buttons', () => {
     for (const [file, name] of [
       [OWNER.deliveryCard, 'settingsButton'],

@@ -4,26 +4,28 @@ import type { BedsideGuidance } from '../../bedsideMode';
 import type { TextContext } from '../../i18n';
 import { BEDSIDE_FOOTER_COLORS } from '../tokens';
 
-// The bedside guidance is pinned below the scrolling content and follows
-// Dynamic Type up to 2x, so at the largest sizes it still leaves the content
-// (which scrolls above `fontScale > 1.3`) most of the screen.
-const FOOTER_MAX_FONT_SCALE = 2;
-
 interface BedsideFooterProps {
   text: TextContext;
   bedsideGuidance: BedsideGuidance;
+  /** Part of the scrolling content (large text) instead of pinned below it. */
+  inline: boolean;
 }
 
 /**
- * Pinned outside the scrolling frame so it is visible on first view at every
- * text size; as a flex sibling it takes its height from the content instead of
- * covering it.
+ * At standard text sizes it is pinned outside the frame: visible on first view
+ * and, as a flex sibling, taking its height from the content instead of
+ * covering it. At large text the caller places it inside the scrolling frame,
+ * where it follows Dynamic Type without a cap and can always be read in full.
  */
 
-export function BedsideFooter({ text, bedsideGuidance }: BedsideFooterProps) {
+export function BedsideFooter({
+  text,
+  bedsideGuidance,
+  inline,
+}: BedsideFooterProps) {
   const { messages } = text;
   return (
-    <View style={styles.footerDock}>
+    <View style={inline ? styles.footerInline : styles.footerDock}>
       <View
         accessible
         accessibilityLabel={messages.composer.bedsideNote(
@@ -34,21 +36,9 @@ export function BedsideFooter({ text, bedsideGuidance }: BedsideFooterProps) {
         testID="bedside-guidance"
       >
         <View style={styles.footerDot} />
-        <View style={styles.footerCopy}>
-          <Text
-            allowFontScaling
-            maxFontSizeMultiplier={FOOTER_MAX_FONT_SCALE}
-            style={styles.footerTitle}
-          >
-            {bedsideGuidance.title}
-          </Text>
-          <Text
-            allowFontScaling
-            maxFontSizeMultiplier={FOOTER_MAX_FONT_SCALE}
-            style={styles.footerText}
-          >
-            {bedsideGuidance.detail}
-          </Text>
+        <View style={inline ? styles.footerCopyInline : styles.footerCopy}>
+          <Text style={styles.footerTitle}>{bedsideGuidance.title}</Text>
+          <Text style={styles.footerText}>{bedsideGuidance.detail}</Text>
         </View>
       </View>
     </View>
@@ -62,6 +52,10 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 16,
     paddingBottom: 5,
+  },
+  footerInline: {
+    // The frame already supplies the width limit and side padding.
+    marginTop: 10,
   },
   footerNote: {
     flexDirection: 'row',
@@ -81,6 +75,10 @@ const styles = StyleSheet.create({
   },
   footerCopy: {
     flexShrink: 1,
+  },
+  footerCopyInline: {
+    // A definite width, so the wrapped height is measured at that width.
+    flex: 1,
   },
   footerTitle: {
     color: BEDSIDE_FOOTER_COLORS.title,

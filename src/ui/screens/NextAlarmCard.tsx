@@ -43,10 +43,10 @@ export function NextAlarmCard({
   return (
     <GlassSurface
       blurTint="systemUltraThinMaterialDark"
-      fallbackColor={HOME_COLORS.summaryBackdrop}
+      contrastBackdrop={HOME_COLORS.summaryBackdrop}
       glassEffectStyle="regular"
       intensity={76}
-      reducedTransparencyColor="#173A68"
+      reducedTransparencyColor={HOME_COLORS.summarySolid}
       style={[
         styles.nextAlarmCard,
         (screenScroll.scroll || !stepGuidance.showProgress) &&
@@ -55,7 +55,12 @@ export function NextAlarmCard({
       testID="next-alarm-summary"
       tintColor="#244F8666"
     >
-      <View style={styles.nextAlarmHeader}>
+      <View
+        style={[
+          styles.nextAlarmHeader,
+          screenScroll.scroll && styles.nextAlarmHeaderStacked,
+        ]}
+      >
         <View>
           <Text style={styles.nextAlarmLabel}>{messages.alarmList.nextAlarm}</Text>
           <Text
@@ -70,11 +75,21 @@ export function NextAlarmCard({
             )}
           </Text>
         </View>
-        <View style={styles.nextAlarmMeta}>
+        <View
+          style={[
+            styles.nextAlarmMeta,
+            screenScroll.scroll && styles.nextAlarmMetaStacked,
+          ]}
+        >
           <Text style={styles.nextAlarmDate}>
             {formatter.day(monitoringCycle.dueAtMs)}
           </Text>
-          <Text style={styles.nextAlarmCountdown}>
+          <Text
+            style={[
+              styles.nextAlarmCountdown,
+              screenScroll.scroll && styles.nextAlarmCountdownStacked,
+            ]}
+          >
             {formatLeadTime(monitoringCycle.dueAtMs - nowMs, messages)}
           </Text>
         </View>
@@ -203,6 +218,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 14,
   },
+  nextAlarmHeaderStacked: {
+    // At large text the time alone fills the row, which would push the date
+    // and countdown out of the card.
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    justifyContent: 'flex-start',
+    gap: 6,
+  },
+  nextAlarmMetaStacked: {
+    alignItems: 'flex-start',
+  },
+  nextAlarmCountdownStacked: {
+    textAlign: 'left',
+  },
   nextAlarmLabel: {
     color: HOME_COLORS.summaryText.label,
     fontSize: 11,
@@ -268,7 +297,6 @@ const styles = StyleSheet.create({
   errorCodeInline: {
     fontSize: 10,
     lineHeight: 14,
-    opacity: 0.85,
   },
   progressStatus: {
     flexGrow: 1,

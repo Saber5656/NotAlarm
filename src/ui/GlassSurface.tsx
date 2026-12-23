@@ -18,6 +18,13 @@ import {
 
 interface GlassSurfaceProps extends ViewProps {
   blurTint?: BlurTint;
+  /**
+   * Drawn beneath the content on native glass as well as on the blur
+   * fallback. Set it on any surface that holds small text: neither the system
+   * glass nor its tint guarantees a contrast over the photo behind it.
+   */
+  contrastBackdrop?: string;
+  /** Drawn on the blur fallback only; native glass ignores it. */
   fallbackColor?: string;
   glassEffectStyle?: GlassStyle;
   intensity?: number;
@@ -44,6 +51,7 @@ const nativeLiquidGlassAvailable = supportsNativeLiquidGlass();
 export function GlassSurface({
   blurTint = 'systemUltraThinMaterialLight',
   children,
+  contrastBackdrop,
   fallbackColor,
   glassEffectStyle = 'regular',
   intensity = 62,
@@ -97,6 +105,20 @@ export function GlassSurface({
     );
   }
 
+  const contrastLayer = contrastBackdrop ? (
+    <View
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          backgroundColor: contrastBackdrop,
+          // The native glass rounds its effect, not necessarily its children.
+          borderRadius: StyleSheet.flatten(style)?.borderRadius,
+        },
+      ]}
+    />
+  ) : null;
+
   if (nativeLiquidGlassAvailable) {
     return (
       <GlassView
@@ -106,6 +128,7 @@ export function GlassSurface({
         style={[styles.surface, style]}
         tintColor={tintColor}
       >
+        {contrastLayer}
         {children}
       </GlassView>
     );
@@ -125,6 +148,7 @@ export function GlassSurface({
           style={[StyleSheet.absoluteFill, { backgroundColor: fallbackColor }]}
         />
       ) : null}
+      {contrastLayer}
       {children}
     </BlurView>
   );

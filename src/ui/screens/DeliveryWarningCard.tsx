@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import type { TextContext } from '../../i18n';
 import type { getNotificationDeliveryWarningCopy } from '../../notificationDelivery';
+import { isLargeText } from '../../screenScroll';
 import { sharedStyles } from './sharedStyles';
 
 interface DeliveryWarningCardProps {
@@ -21,15 +22,24 @@ export function DeliveryWarningCard({
   openNotificationSettings,
 }: DeliveryWarningCardProps) {
   const { messages } = text;
+  const largeText = isLargeText(useWindowDimensions().fontScale);
   return (
       <View
         style={sharedStyles.deliveryWarningCard}
         testID="notification-delivery-warning"
       >
-        <View style={styles.deliveryWarningHeader}>
+        <View
+          style={[
+            styles.deliveryWarningHeader,
+            largeText && styles.deliveryWarningHeaderStacked,
+          ]}
+        >
           <Text
             accessibilityRole="header"
-            style={sharedStyles.deliveryWarningTitle}
+            style={[
+              sharedStyles.deliveryWarningTitle,
+              largeText && styles.deliveryWarningTitleStacked,
+            ]}
           >
             {deliveryWarningCopy.title}
           </Text>
@@ -63,6 +73,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+  },
+  deliveryWarningHeaderStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    flexWrap: 'nowrap',
+    justifyContent: 'flex-start',
+  },
+  deliveryWarningTitleStacked: {
+    flexBasis: 'auto',
+    flexGrow: 0,
+    flexShrink: 0,
   },
   settingsButton: {
     minWidth: 44,

@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { HOME_COLORS } from '../src/ui/tokens';
+import { HOME_COLORS, NOTICE_COLORS } from '../src/ui/tokens';
+import { blockIn, read } from './support/source';
 
 type Rgba = [number, number, number, number];
 
@@ -78,4 +79,78 @@ test('list panel small text keeps 4.5:1 over a white or black photo', () => {
       );
     }
   }
+});
+
+test('summary card small text keeps 4.5:1 with Reduce Transparency on', () => {
+  assert.match(HOME_COLORS.summarySolid, /^#[0-9A-F]{6}$/i, 'opaque surface');
+  for (const [name, color] of Object.entries(HOME_COLORS.summaryText)) {
+    assert.ok(
+      contrast(color, HOME_COLORS.summarySolid, BLACK_PHOTO) >= 4.5,
+      `summary ${name} ${color}`,
+    );
+  }
+});
+
+test('notice text and error code keep 4.5:1 in every tone, translucent or solid', () => {
+  for (const tone of ['neutral', 'success', 'warning', 'danger'] as const) {
+    for (const name of ['text', 'code'] as const) {
+      const color = NOTICE_COLORS[name];
+      for (const photo of [WHITE_PHOTO, BLACK_PHOTO]) {
+        const ratio = contrast(color, NOTICE_COLORS.backdrop[tone], photo);
+        assert.ok(ratio >= 4.5, `${tone} ${name} over ${photo}: ${ratio.toFixed(2)}`);
+      }
+      assert.match(NOTICE_COLORS.solid[tone], /^#[0-9A-F]{6}$/i, 'opaque surface');
+      const solid = contrast(color, NOTICE_COLORS.solid[tone], BLACK_PHOTO);
+      assert.ok(solid >= 4.5, `${tone} ${name} solid: ${solid.toFixed(2)}`);
+    }
+  }
+});
+
+test('the list device notice keeps 4.5:1', () => {
+  for (const photo of [WHITE_PHOTO, BLACK_PHOTO]) {
+    assert.ok(
+      contrast(
+        HOME_COLORS.deviceNotice.text,
+        HOME_COLORS.deviceNotice.backdrop,
+        photo,
+      ) >= 4.5,
+    );
+  }
+});
+
+// The ratios above only hold on screen if the backdrop is really drawn. The
+// system glass ignores `fallbackColor` and its tint guarantees no contrast.
+test('native glass draws the contrast backdrop beneath its content', () => {
+  const native = blockIn(
+    'src/ui/GlassSurface.tsx',
+    'if (nativeLiquidGlassAvailable) {',
+    '</GlassView>',
+  );
+  assert.match(native, /\{contrastLayer\}\s*\{children\}/);
+  const blur = blockIn('src/ui/GlassSurface.tsx', '<BlurView', '</BlurView>');
+  assert.match(blur, /\{contrastLayer\}/);
+});
+
+test('every home surface that holds small text asks for the contrast backdrop', () => {
+  for (const file of [
+    'src/ui/screens/NextAlarmCard.tsx',
+    'src/ui/screens/IdleCard.tsx',
+  ]) {
+    const source = read(file);
+    assert.match(source, /contrastBackdrop=\{HOME_COLORS\.summaryBackdrop\}/, file);
+    assert.match(source, /reducedTransparencyColor=\{HOME_COLORS\.summarySolid\}/, file);
+  }
+  const notice = read('src/ui/NoticeBanner.tsx');
+  assert.match(notice, /contrastBackdrop=\{NOTICE_COLORS\.backdrop\[notice\.tone\]\}/);
+  assert.match(notice, /reducedTransparencyColor=\{NOTICE_COLORS\.solid\[notice\.tone\]\}/);
+  assert.match(notice, /color: NOTICE_COLORS\.code/);
+  // Translucent small text would fall below the checked token ratios.
+  assert.match(
+    blockIn('src/ui/screens/IdleCard.tsx', '  idleText: {', '  },'),
+    /color: HOME_COLORS\.summaryText\.status/,
+  );
+  assert.doesNotMatch(
+    blockIn('src/ui/screens/NextAlarmCard.tsx', '  errorCodeInline: {', '  },'),
+    /opacity/,
+  );
 });

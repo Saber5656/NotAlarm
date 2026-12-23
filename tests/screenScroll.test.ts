@@ -43,9 +43,30 @@ test('large font keeps the existing scroll and min height', () => {
     loadFailed: false,
     ringing: false,
   });
-  assert.deepEqual(policy, { scroll: true, minHeight: 1080 });
+  assert.deepEqual(policy, { scroll: true, minHeight: 1080, guidanceInline: true });
   assert.equal(
     getScreenScrollPolicy({ fontScale: 3, viewportHeight: 667, loadFailed: false, ringing: true }).minHeight,
     1440,
   );
+});
+
+test('bedside guidance scrolls with the content only at large text, in every state', () => {
+  for (const { height } of viewports) {
+    for (const loadFailed of [false, true]) {
+      for (const ringing of [false, true]) {
+        const at = (fontScale: number) =>
+          getScreenScrollPolicy({ fontScale, viewportHeight: height, loadFailed, ringing });
+        for (const fontScale of [1, 1.3]) {
+          assert.equal(at(fontScale).guidanceInline, false, `pinned at ${fontScale}`);
+        }
+        // 3.12 is the largest iOS accessibility size.
+        for (const fontScale of [1.35, 2, 3.12]) {
+          const policy = at(fontScale);
+          assert.equal(policy.guidanceInline, true, `inline at ${fontScale}`);
+          // Inline guidance is reachable only if the frame scrolls.
+          assert.equal(policy.scroll, true);
+        }
+      }
+    }
+  }
 });

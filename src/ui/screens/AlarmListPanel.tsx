@@ -1,4 +1,4 @@
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 
 import {
   MAX_ALARM_COUNT,
@@ -14,6 +14,7 @@ import {
 } from '../../scheduleCoverage';
 import type { AlarmQueueStatus } from '../../scheduleReconciliation';
 import { nextCycleForDefinition } from '../../app/core/formatters';
+import { isLargeText } from '../../screenScroll';
 import { HOME_COLORS, UI_COLORS } from '../tokens';
 
 interface AlarmListPanelProps {
@@ -54,6 +55,7 @@ export function AlarmListPanel({
   confirmDeleteAlarm,
 }: AlarmListPanelProps) {
   const { messages, formatter } = text;
+  const largeText = isLargeText(useWindowDimensions().fontScale);
   return (
     <View
       accessibilityElementsHidden={listLocked}
@@ -62,13 +64,13 @@ export function AlarmListPanel({
       }
       style={[styles.listPanel, listLocked && styles.listPanelLocked]}
     >
-      <View style={styles.listHeader}>
-        <View>
+      <View style={[styles.listHeader, largeText && styles.listHeaderStacked]}>
+        <View style={styles.listTitle}>
           <Text accessibilityRole="header" style={styles.sectionTitle}>
             {messages.alarmList.listHeading}
           </Text>
         </View>
-        <View style={styles.alarmCountBadge}>
+        <View style={[styles.alarmCountBadge, largeText && styles.alarmCountBelow]}>
           <Text style={styles.alarmCount}>
             {alarms.length} / {MAX_ALARM_COUNT}
           </Text>
@@ -198,7 +200,12 @@ export function AlarmListPanel({
                   ✓ {suppressedOccurrence.text}
                 </Text>
               ) : null}
-              <View style={styles.alarmCardFooter}>
+              <View
+                style={[
+                  styles.alarmCardFooter,
+                  largeText && styles.alarmCardFooterStacked,
+                ]}
+              >
                 <Text
                   accessibilityLabel={
                     scheduleLineWarns
@@ -207,6 +214,7 @@ export function AlarmListPanel({
                   }
                   style={[
                     styles.scheduleSummary,
+                    largeText && styles.scheduleFullWidth,
                     scheduleLineWarns && styles.scheduleSummaryWarning,
                   ]}
                 >
@@ -284,6 +292,16 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(255, 255, 255, 0.18)',
   },
+  listHeaderStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  listTitle: {
+    flexShrink: 1,
+  },
+  alarmCountBelow: {
+    alignSelf: 'flex-end',
+  },
   sectionTitle: {
     color: '#E9EDF2',
     fontSize: 13,
@@ -358,15 +376,30 @@ const styles = StyleSheet.create({
   },
   alarmCardFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 0,
   },
+  alarmCardFooterStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    flexWrap: 'nowrap',
+    justifyContent: 'flex-start',
+  },
   scheduleSummary: {
     color: HOME_COLORS.listText.schedule,
     fontSize: 12,
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 160,
     paddingRight: 8,
+  },
+  scheduleFullWidth: {
+    flexBasis: 'auto',
+    flexGrow: 0,
+    flexShrink: 0,
+    paddingRight: 0,
   },
   scheduleSummaryWarning: {
     color: HOME_COLORS.listText.warning,
@@ -374,6 +407,7 @@ const styles = StyleSheet.create({
   },
   alarmCardActions: {
     flexDirection: 'row',
+    justifyContent: 'flex-end',
     alignItems: 'center',
   },
   editButton: {
@@ -434,10 +468,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(210, 153, 58, 0.24)',
     borderRadius: 14,
-    backgroundColor: 'rgba(255, 247, 222, 0.68)',
+    backgroundColor: HOME_COLORS.deviceNotice.backdrop,
   },
   deviceNoticeText: {
-    color: '#86611E',
+    color: HOME_COLORS.deviceNotice.text,
     fontSize: 10,
     lineHeight: 15,
     fontWeight: '700',

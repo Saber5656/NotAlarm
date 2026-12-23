@@ -11,6 +11,7 @@ import {
   isStorageResetPendingError,
 } from '../storageResetGate';
 import { useSunBackground } from '../useSunBackground';
+import { clockNotice } from './core/clockNotice';
 import { buildHomeView } from './core/homeView';
 import { pedometerEdge } from './platform/pedometerEdge';
 import { sunStorageCoordination } from './platform/gateways';
@@ -166,7 +167,7 @@ export function useAlarmController() {
     setNowMs,
     setDeletionPending,
     messagesNow,
-    setNotice,
+    setNotice: (next) => setNotice((current) => clockNotice(current, next)),
     setCurrentAlarms,
   });
 

@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   AccessibilityInfo,
   Animated,
   PanResponder,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -19,8 +21,10 @@ import {
   shouldDismissNoticeSwipe,
 } from '../noticeGesture';
 import type { NoticeTone } from '../noticeTone';
+import { isLargeText } from '../screenScroll';
 import { GlassSurface } from './GlassSurface';
 import { useText } from './I18nContext';
+import { NOTICE_COLORS } from './tokens';
 import { useReducedMotion } from './useReducedMotion';
 
 export type { NoticeTone };
@@ -37,19 +41,8 @@ interface NoticeBannerProps {
   onDismiss: () => void;
 }
 
-const SOLID_COLORS: Record<NoticeTone, string> = {
-  neutral: '#F4F6FC',
-  success: '#E2F6F0',
-  warning: '#FFF5D9',
-  danger: '#FDE8E6',
-};
-
-const FALLBACK_COLORS: Record<NoticeTone, string> = {
-  neutral: 'rgba(244, 247, 255, 0.9)',
-  success: 'rgba(226, 249, 243, 0.92)',
-  warning: 'rgba(255, 247, 222, 0.94)',
-  danger: 'rgba(255, 235, 233, 0.94)',
-};
+/** Share of the window a large-text notice may take before its text scrolls. */
+const NOTICE_TEXT_MAX_HEIGHT_RATIO = 0.4;
 
 const TINT_COLORS: Record<NoticeTone, string> = {
   neutral: '#E9EDFFB8',
@@ -76,10 +69,20 @@ export function NoticeBanner({ notice, onDismiss }: NoticeBannerProps) {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { messages } = useText();
+  const { fontScale, height: windowHeight } = useWindowDimensions();
+  // A long warning at the largest sizes is taller than a small screen.
+  const scrollsText = isLargeText(fontScale);
   const translateY = useRef(
     new Animated.Value(NOTICE_OFFSCREEN_Y),
   ).current;
   const gestureStartY = useRef(0);
+  const noticeScrollRef = useRef<ScrollView>(null);
+
+  // A repeated failure may publish a new notice with identical text and code.
+  // A clock tick keeps the same object and must not interrupt reading.
+  useLayoutEffect(() => {
+    noticeScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [notice]);
 
   useEffect(() => {
     if (!notice || Platform.OS !== 'ios') {
@@ -145,6 +148,8 @@ export function NoticeBanner({ notice, onDismiss }: NoticeBannerProps) {
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, gestureState) =>
           notice !== null &&
+          // An upward drag scrolls the text then; the close button dismisses.
+          !scrollsText &&
           shouldCaptureNoticeSwipe(gestureState.dx, gestureState.dy),
         onPanResponderGrant: () => {
           translateY.stopAnimation((currentValue) => {
@@ -170,12 +175,28 @@ export function NoticeBanner({ notice, onDismiss }: NoticeBannerProps) {
         onPanResponderTerminate: restorePosition,
         onPanResponderTerminationRequest: () => true,
       }),
-    [dismiss, notice, restorePosition, translateY],
+    [dismiss, notice, restorePosition, scrollsText, translateY],
   );
 
   if (!notice) {
     return null;
   }
+
+  const copy = (
+    <>
+      <Text style={styles.text}>{notice.text}</Text>
+      {notice.code ? (
+        <Text
+          accessibilityLabel={`${messages.common.errorCode} ${notice.code}`}
+          selectable
+          style={styles.code}
+          testID="notice-error-code"
+        >
+          {notice.code}
+        </Text>
+      ) : null}
+    </>
+  );
 
   return (
     <View
@@ -192,18 +213,20 @@ export function NoticeBanner({ notice, onDismiss }: NoticeBannerProps) {
             notice.tone === 'danger' ? 'assertive' : 'polite'
           }
           accessibilityRole={notice.tone === 'danger' ? 'alert' : undefined}
-          fallbackColor={FALLBACK_COLORS[notice.tone]}
+          contrastBackdrop={NOTICE_COLORS.backdrop[notice.tone]}
           glassEffectStyle="regular"
           intensity={92}
-          reducedTransparencyColor={SOLID_COLORS[notice.tone]}
+          reducedTransparencyColor={NOTICE_COLORS.solid[notice.tone]}
           style={[styles.banner, styles[`banner_${notice.tone}`]]}
           tintColor={TINT_COLORS[notice.tone]}
         >
-          <View
-            accessible={false}
-            pointerEvents="none"
-            style={styles.swipeCue}
-          />
+          {!scrollsText && (
+            <View
+              accessible={false}
+              pointerEvents="none"
+              style={styles.swipeCue}
+            />
+          )}
           <View style={[styles.symbol, styles[`symbol_${notice.tone}`]]}>
             <Text
               accessibilityElementsHidden
@@ -214,21 +237,28 @@ export function NoticeBanner({ notice, onDismiss }: NoticeBannerProps) {
               {SYMBOLS[notice.tone]}
             </Text>
           </View>
-          <View style={styles.textColumn}>
-            <Text style={styles.text}>{notice.text}</Text>
-            {notice.code ? (
-              <Text
-                accessibilityLabel={`${messages.common.errorCode} ${notice.code}`}
-                selectable
-                style={styles.code}
-                testID="notice-error-code"
-              >
-                {notice.code}
-              </Text>
-            ) : null}
-          </View>
+          {scrollsText ? (
+            <ScrollView
+              ref={noticeScrollRef}
+              alwaysBounceVertical={false}
+              contentContainerStyle={styles.textScrollContent}
+              style={[
+                styles.textScroll,
+                {
+                  maxHeight: Math.round(
+                    windowHeight * NOTICE_TEXT_MAX_HEIGHT_RATIO,
+                  ),
+                },
+              ]}
+              testID="notice-text-scroll"
+            >
+              {copy}
+            </ScrollView>
+          ) : (
+            <View style={styles.textColumn}>{copy}</View>
+          )}
           <Pressable
-            accessibilityHint={messages.notice.dismissHint}
+            accessibilityHint={scrollsText ? undefined : messages.notice.dismissHint}
             accessibilityLabel={messages.notice.dismiss}
             accessibilityRole="button"
             hitSlop={4}
@@ -332,14 +362,20 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 3,
   },
+  textScroll: {
+    flex: 1,
+  },
+  textScrollContent: {
+    gap: 3,
+  },
   code: {
-    color: '#5A657F',
+    color: NOTICE_COLORS.code,
     fontSize: 11,
     fontWeight: '600',
     lineHeight: 14,
   },
   text: {
-    color: '#25304C',
+    color: NOTICE_COLORS.text,
     fontSize: 13,
     fontWeight: '800',
     lineHeight: 18,
@@ -359,7 +395,7 @@ const styles = StyleSheet.create({
   },
   closeText: {
     marginTop: -1,
-    color: '#5A657F',
+    color: NOTICE_COLORS.code,
     fontSize: 21,
     lineHeight: 23,
   },

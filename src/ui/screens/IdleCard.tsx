@@ -19,10 +19,10 @@ export function IdleCard({ text, alarms, screenScroll }: IdleCardProps) {
   return (
     <GlassSurface
       blurTint="systemUltraThinMaterialDark"
-      fallbackColor={HOME_COLORS.summaryBackdrop}
+      contrastBackdrop={HOME_COLORS.summaryBackdrop}
       glassEffectStyle="regular"
       intensity={76}
-      reducedTransparencyColor="#173A68"
+      reducedTransparencyColor={HOME_COLORS.summarySolid}
       style={[
         styles.idleCard,
         screenScroll.scroll &&
@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
   },
   idleText: {
     marginTop: 4,
-    color: 'rgba(255, 255, 255, 0.7)',
+    color: HOME_COLORS.summaryText.status,
     fontSize: 11,
     lineHeight: 16,
   },

@@ -68,7 +68,8 @@ export interface HomeScreenProps {
 /**
  * The home screen in every state: header, then one status card chosen by the
  * state (ringing, missed, load failure, delivery warning, next alarm or idle),
- * then the list and the pinned bedside note. It only renders what it is given.
+ * then the list. The bedside note is pinned below, or at large text scrolls
+ * between the status card and the list. It only renders what it is given.
  */
 export function HomeScreen({
   text,
@@ -116,6 +117,13 @@ export function HomeScreen({
       text={text}
     />
   ) : null;
+  const guidance = (
+    <BedsideFooter
+      bedsideGuidance={bedsideGuidance}
+      inline={screenScroll.guidanceInline}
+      text={text}
+    />
+  );
 
   return (
     <>
@@ -210,6 +218,8 @@ export function HomeScreen({
           <SuppressedNote suppressedOccurrence={suppressedOccurrence} />
         ) : null}
 
+        {screenScroll.guidanceInline ? guidance : null}
+
         <AlarmListPanel
           alarms={alarms}
           confirmDeleteAlarm={actions.confirmDeleteAlarm}
@@ -230,7 +240,7 @@ export function HomeScreen({
         />
       </ScreenFrame>
 
-      <BedsideFooter bedsideGuidance={bedsideGuidance} text={text} />
+      {screenScroll.guidanceInline ? null : guidance}
     </>
   );
 }

@@ -327,9 +327,9 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
 - Dynamic Type の `fontScale > 1.3` では情報欠落を避けるアクセシビリティ例外として外側スクロールを許可し、通常文字サイズでは一覧以外を固定する。
 - 追加フォームはメイン画面の layout tree に挿入せず、背景を blur する `Modal` 上のサブ画面として表示する。タイトル直下の「時刻」「繰り返し」で内容を分け、選択中のglass lensをspring移動させる。通常端末（高さ700pt以上、幅360pt以上、`fontScale <= 1.3`）では高さを88%にし、内容が収まる場合はスクロールしない。小さい画面・狭い画面・大きい文字では高さを100%にし、フォームにスクロールできる領域を確保する。高さ600pt未満か `fontScale > 1.3` の場合は説明・タブ・確認欄も一緒にスクロールする。タイトルと閉じるボタンは上端、追加・保存ボタンは下端に残す。
 - 時刻設定の標準操作はnative pickerとする。iOSは「時刻」内の先頭に`display="spinner"`の216pt wheelを常時表示し、選択帯を含めて角丸surface内にclipする。Androidは公式推奨のimperative APIで`display="clock"` dialogを開く。選択時刻と`数字で入力`はpicker後段のsecondary controlとし、表示時刻をタップした場合だけ時・分のnumeric keyboard inputへ切り替える。入力は`0..23` / `0..59`を確定時に検証し、不正値では親のalarm stateを更新しない。数字入力中はダイヤルと追加・保存ボタンを隠して「繰り返し」への切替を無効にし、キーボードに合わせて入力欄を表示する。`fontScale > 1.3`では横並びcopyを縦積みにする。
-- 状態通知はstatus barの下、brand rowより上のabsolute overlay layerへspring表示し、メインlayoutを押し下げない。上端のdrag handleでgestureを示し、閉じるbuttonに加えて、上方向へ32px以上または十分な上向き速度でswipeするとdismissし、未達gestureは元の位置へ戻す。Reduce Motion時は自動springを無効化する。
+- 状態通知はstatus barの下、brand rowより上のabsolute overlay layerへspring表示し、メインlayoutを押し下げない。上端のdrag handleでgestureを示し、閉じるbuttonに加えて、上方向へ32px以上または十分な上向き速度でswipeするとdismissし、未達gestureは元の位置へ戻す。Reduce Motion時は自動springを無効化する。 `fontScale > 1.3` では警告内の縦スワイプで本文を読み、閉じるボタンで消す。警告が変わったときは先頭を表示する。
 - 追加エラーと曜日未選択などの理由は確認欄に表示する。確認欄がスクロール領域内にある場合、保存エラーの発生時には末尾へ移動する。dangerはassertive、その他の状態通知はpoliteとしてassistive technologyへ通知する。ただし頻繁なalarm toggleは完全成功時のbannerを出さない。例外による失敗はdanger、アラーム本体を保存できても一部の起床確認通知を予約できなかった場合だけwarningを表示する。追加処理中はtab、picker、repeat、曜日、確定操作をすべて無効化する。
-- iOS 26 以降は `expo-glass-effect` の native Liquid Glass を使う。旧iOSとWebは `expo-blur`、Androidは既存UIの見た目と負荷を維持するため、SDK更新後も半透明 surfaceへfallbackする（`blurMethod="none"`）。Reduce Transparency 有効時はsemantic stateを保った不透明度の高い surface に切り替える。
+- iOS 26 以降は `expo-glass-effect` の native Liquid Glass を使う。旧iOSとWebは `expo-blur`、Androidは既存UIの見た目と負荷を維持するため、SDK更新後も半透明 surfaceへfallbackする（`blurMethod="none"`）。Reduce Transparency 有効時はsemantic stateを保った不透明度の高い surface に切り替える。 小さい文字を含む通知には、ガラスと文字の間に背景色を重ねる。警告本文・診断コードともコントラスト比4.5:1以上を目標とする。
 - Glassは背景写真と操作面の関係を示す上部summary、追加、通知、時刻編集、選択lens、確定へ限定する。alarm list panelと各alarm cardは読みやすいstandard materialを維持し、大面積の背景全体を一律に透明化しない。
 - 追加フォームの「時刻／繰り返し」とrepeat controlは、それぞれ1つのglass lensを選択肢間でspring移動させ、単なる背景色の切替にしない。native GlassView自体のopacityはanimateせず、wrapperのgeometryを移動する。Reduce Motion時は選択位置を即時更新する。
 - Glass surface 上でも本文・操作のコントラストを維持し、tintは主操作・選択・statusの意味がある箇所だけに使う。glass-on-glassを避ける。
@@ -380,7 +380,7 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
 - 鳴動中は鳴動 card を優先し、各行の警告だけを表示する。
 - 配送状態はアラーム周期の状態を変更しない。`off` でも予約・保存済み周期を解除しない。
 
-センサー警告の小さい文字は、fallback の配色を検証する `tests/homeContrast.test.ts` の 4.5:1 基準と区別する。2026-12-14 の監査で native Liquid Glass のコントラスト上限は 2.85:1 以下と報告された。実機での背景別の再測定は [DEVICE_TEST.md](DEVICE_TEST.md) を参照。
+2026-12-14 の監査では、ガラス表示のセンサー警告のコントラスト上限は 2.85:1 以下と報告された。`tests/homeContrast.test.ts` で背景色を重ねる場合と不透明な場合の本文・診断コードを検証する。実機での背景別の再測定は [DEVICE_TEST.md](DEVICE_TEST.md) を参照。
 
 ### 11.2 就寝時の表示と画面スリープ防止（2026-10-05決定）
 
@@ -405,7 +405,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 
 就寝案内 footer:
 
-- 文言は純粋関数 `getBedsideGuidance(配送状態)`（`src/bedsideMode.ts`）で決め、footer・追加フォームの100歩の説明（2行をつないだ1行）・keep-awake 失敗 notice に同じものを使う。
+- 文言は純粋関数 `getBedsideGuidance(配送状態)`（`src/bedsideMode.ts`）で決め、footer・追加フォームの100歩の説明（2つの文をつなぎ、幅に応じて折り返す）・keep-awake 失敗 notice に同じものを使う。
 - 1行目は常に「寝るときはアプリを画面に表示したまま充電してください」（12pt / 700）。「開いたまま」は習慣で画面をロックした後も満たしていると読めるため使わない。
 - 2行目（11pt / 600）は画面ロックとアプリを閉じることの両方を挙げ、配送状態（11.1）に応じて届かない通知音を約束しない。配送状態だけで決め、オンのアラームの有無には依存しない（これから追加する人にも正しい）。未確認（`null`。Web では常に `null`）は確認前に通知音を約束しないため `unknown` と同じにする。11pt 未満にしない。
 
@@ -416,8 +416,8 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | `silent` | 画面ロック・アプリを閉じると音が出ません | 画面を点けたままにできませんでした。画面が消えるとアラームの音が出ないため、端末の自動ロックをオフにしてください。 |
 | `unknown` / 未確認（`null`） | 画面ロック・アプリを閉じると鳴るか確認できません | 画面を点けたままにできませんでした。画面が消えるとアラームが鳴るか確認できないため、端末の自動ロックをオフにしてください。 |
 
-- 配置: footer は `ScreenFrame`（通常は固定レイアウト、`fontScale > 1.3` では画面全体がスクロール）の外に置き、`SafeAreaView` の最下部（下端の safe area の上）に flex の兄弟要素として固定する。スクロール位置に依存しない配置だが、2026-12-14 の監査で iPhone SE の最大文字サイズで就寝案内が見切れた（[DEVICE_TEST.md](DEVICE_TEST.md)）。絶対配置で重ねず、footer の高さはコンテンツ領域から差し引かれるため、操作要素を覆わない。通常は `flex: 1` の一覧 panel が縮み（一覧は内部スクロールで全件に到達できる）、`fontScale > 1.3` では footer より上のスクロール領域が縮む。幅は `screen` と同じ最大620pt・左右16pt。
-- footer 全体を1つの accessibility 要素とし、2行をつないだ label を読み上げる。`allowFontScaling` を有効にし、`maxFontSizeMultiplier` は2とする（固定表示のため、最大の文字サイズでもスクロール領域を大きく残す）。幅が足りない場合は省略せず折り返す。
+- 標準文字では就寝案内を `ScreenFrame` の外に置き、セーフエリアの下端に固定する。文字を拡大したとき（`fontScale > 1.3`）は状態カードの後、一覧の前に置く。停止操作を優先しながら案内の末尾までスクロールできる。
+- 就寝案内は1つの読み上げ要素にまとめる。文字拡大に上限を設けず、幅が足りない場合は折り返す。
 - 背景写真の上に自前の backdrop（`rgba(6, 21, 45, 0.86)`、角丸12pt）を敷き、文字は `#FFFFFF` / `#C5CDD8` とする。写真が白・黒のどちらでも 4.5:1 以上のコントラストを保つことを unit test で確認する（`BEDSIDE_FOOTER_COLORS`）。
 
 ### 11.3 実機テスト前の既存デザイン修正（2026-10-15）
@@ -605,7 +605,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | BED-03 | `AppState` が `background` / `active` / `inactive` / 不明 | `background` だけ画面スリープ防止を解除する |
 | BED-04 | 就寝案内 footer の文字色 | 背景写真が白・黒のどちらでも 4.5:1 以上 |
 | BED-05 | Expo Go 実機で production の JS bundle（`npx expo start --no-dev --minify`）を読み込み、一覧を表示したまま自動ロック時間を過ぎるまで待つ | 24時間以内にオンのアラームがあれば画面が消えない。すべてオフにする・停止後に24時間より先だけになると自動ロックに戻る（実機確認が必要）。`npx expo start` の dev bundle では Expo の `withDevTools` がセッション中ずっと画面を点けたままにするため、この確認に使えない |
-| BED-06 | iPhone SE（667pt）を含む画面高、Dynamic Type 標準〜最大（`fontScale > 1.3` の画面スクロールを含む） | footer がスクロールせずに初期表示で見え、上のコンテンツ（一覧 panel またはスクロール領域）が縮む。footer は操作要素に重ならず、文字を省略せず、画面からはみ出さない（実機確認が必要） |
+| BED-06 | iPhone SE（667pt）を含む画面高、Dynamic Type 標準〜最大 | 標準時は下端に固定。文字拡大時には状態カードから一覧までスクロールし、就寝案内の全文が読める。操作要素に重ならない |
 | BED-07 | 配送状態 `ok` / `off` / `silent` / `unknown`・未確認（`null`） | `getBedsideGuidance` の1行目は常に「…画面に表示したまま…」。2行目は「画面ロック・アプリを閉じると」に続けて「通知音1回だけ・歩数確認なし」/「鳴りません」/「音が出ません」/「鳴るか確認できません」。`ok` 以外の2行目と keep-awake 失敗 notice は通知音に触れない |
 | BED-08 | Expo Go 実機でアプリ表示中にアラームを鳴らし、鳴動中に画面をロック・ほかのアプリへ切替する | ループ音が停止操作まで鳴り続ける（`shouldPlayInBackground` と Expo Go 本体の background audio に依存。実機確認が必要） |
 | I18N-01 | 端末の言語が `ja` / `en` / 未対応言語（例 `fr`）/ `fr` の次に `en` | 日本語 / 英語 / 日本語 / 英語（最初に対応する言語） |

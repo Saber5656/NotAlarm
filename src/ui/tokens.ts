@@ -20,6 +20,8 @@ export const BEDSIDE_FOOTER_COLORS = {
 // tests/homeContrast.test.ts); the progress fill needs 3:1 against its track.
 export const HOME_COLORS = {
   summaryBackdrop: 'rgba(8, 30, 65, 0.7)',
+  // Replaces the glass when Reduce Transparency is on.
+  summarySolid: '#173A68',
   summaryText: {
     label: '#FFFFFF',
     date: '#FFFFFF',
@@ -39,4 +41,27 @@ export const HOME_COLORS = {
     delete: '#FFB4AC',
     empty: '#D5DCE6',
   },
+  deviceNotice: {
+    backdrop: 'rgba(255, 247, 222, 0.96)',
+    text: '#7A5614',
+  },
+} as const;
+
+// Status banner. `backdrop` is drawn between the glass and the text, `solid`
+// replaces the glass when Reduce Transparency is on; both keep 4.5:1.
+export const NOTICE_COLORS = {
+  backdrop: {
+    neutral: 'rgba(244, 247, 255, 0.9)',
+    success: 'rgba(226, 249, 243, 0.92)',
+    warning: 'rgba(255, 247, 222, 0.94)',
+    danger: 'rgba(255, 235, 233, 0.94)',
+  },
+  solid: {
+    neutral: '#F4F6FC',
+    success: '#E2F6F0',
+    warning: '#FFF5D9',
+    danger: '#FDE8E6',
+  },
+  text: '#25304C',
+  code: '#475069',
 } as const;
