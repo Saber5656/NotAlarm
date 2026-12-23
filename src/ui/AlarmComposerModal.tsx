@@ -29,6 +29,7 @@ import {
   doesComposerContentOverflow,
   getWeekdayColumnCount,
   shouldScrollAlarmComposer,
+  shouldScrollComposerChrome,
 } from '../composerLayout';
 import { GlassSurface } from './GlassSurface';
 import {
@@ -67,6 +68,14 @@ interface AlarmComposerModalProps {
 
 // Monday first, as in the picker row. Names come from the device language.
 const WEEKDAY_VALUES: readonly Weekday[] = [1, 2, 3, 4, 5, 6, 0];
+
+const FORM_TOP_PADDING = 14;
+
+// Text pinned outside the scroll area, and large numerals, stop growing here so
+// they never crowd out the form. Everything that scrolls grows without a cap.
+const PINNED_TITLE_MAX_SCALE = 1.3;
+const PINNED_ACTION_MAX_SCALE = 1.6;
+const NUMERAL_MAX_SCALE = 2;
 
 function sanitizeClockInput(value: string): string {
   return value
@@ -107,6 +116,9 @@ export function AlarmComposerModal({
     viewportWidth,
     fontScale,
   );
+  const scrollsChrome = shouldScrollComposerChrome(viewportHeight, fontScale);
+  const formScrollRef = useRef<ScrollView>(null);
+  const timePanelY = useRef(0);
   const minuteInputRef = useRef<TextInput>(null);
   const titleRef = useRef<Text>(null);
   const [formViewportHeight, setFormViewportHeight] = useState(0);
@@ -175,6 +187,37 @@ export function AlarmComposerModal({
     return dismissTimePicker;
   }, [activeSection, isTimeEditing, visible]);
 
+  const revealTimeEditor = () => {
+    formScrollRef.current?.scrollTo({
+      y: Math.max(timePanelY.current - FORM_TOP_PADDING, 0),
+      animated: false,
+    });
+  };
+
+  // Direct entry starts below the tabs when they scroll with the form. Bring
+  // it back up when the keyboard shrinks the viewport or an error appears.
+  useEffect(() => {
+    if (isTimeEditing) {
+      revealTimeEditor();
+    }
+  }, [formViewportHeight, hasTimeInputError, isTimeEditing]);
+
+  const revealNotice = () => {
+    formScrollRef.current?.scrollToEnd({ animated: true });
+  };
+
+  // At large text the notice is the end of the scrolled content, so a failed
+  // save could go unseen. `visible` is left out on purpose: opening the sheet
+  // must start at the top.
+  useEffect(() => {
+    if (!visible || !scrollsChrome || formNotice?.tone !== 'danger') {
+      return undefined;
+    }
+    // Waits for the notice to be laid out.
+    const timer = setTimeout(revealNotice, 80);
+    return () => clearTimeout(timer);
+  }, [formNotice?.text, formNotice?.tone]);
+
   const closeIfIdle = () => {
     if (!isBusy) {
       if (Platform.OS === 'android') {
@@ -207,6 +250,10 @@ export function AlarmComposerModal({
       void DateTimePickerAndroid.dismiss('time').catch(() => undefined);
     }
     setActiveSection(section);
+    if (!scrollsChrome) {
+      // Pinned tabs can be used mid-scroll; the other section starts at its top.
+      formScrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
   };
 
   const applyPickedTime = (pickedTime: Date) => {
@@ -274,6 +321,81 @@ export function AlarmComposerModal({
       ? messages.composer.weekdayNeeded
       : null;
 
+  // Pinned around the form normally, scrolled with it when `scrollsChrome`.
+  const subtitle = (
+    <Text
+      style={[
+        styles.sheetSubtitle,
+        scrollsChrome && styles.sheetSubtitleScrolled,
+      ]}
+    >
+      {isEdit ? messages.composer.editSubtitle : messages.composer.subtitle}
+    </Text>
+  );
+  const sectionTabs = (
+    <LiquidComposerTabs
+      disabled={isBusy}
+      onChange={selectSection}
+      repeatDisabled={isTimeEditing}
+      style={scrollsChrome ? styles.sectionTabsScrolled : styles.sectionTabs}
+      value={activeSection}
+    />
+  );
+  const statusContent = isTimeEditing ? null : (
+    <View style={scrollsChrome && styles.statusScrolled}>
+      <Text
+        accessibilityLabel={
+          isEdit
+            ? messages.composer.editSummarySpoken(summary.text)
+            : messages.composer.summarySpoken(summary.text)
+        }
+        accessibilityLiveRegion="polite"
+        style={[
+          styles.summaryText,
+          summary.isDistant && styles.summaryTextDistant,
+        ]}
+        testID="composer-summary"
+      >
+        {summary.text}
+      </Text>
+      {formNotice ? (
+        <View
+          accessibilityLiveRegion={
+            formNotice.tone === 'danger' ? 'assertive' : 'polite'
+          }
+          accessibilityRole={
+            formNotice.tone === 'danger' ? 'alert' : undefined
+          }
+          style={[
+            styles.formNotice,
+            formNotice.tone === 'warning' && styles.formNoticeWarning,
+          ]}
+        >
+          <Text
+            style={[
+              styles.formNoticeText,
+              formNotice.tone === 'warning' && styles.formNoticeTextWarning,
+            ]}
+          >
+            {formNotice.text}
+          </Text>
+        </View>
+      ) : weekdaySelectionError ? (
+        <View
+          accessibilityLiveRegion="polite"
+          style={[styles.formNotice, styles.formNoticeWarning]}
+        >
+          <Text style={[styles.formNoticeText, styles.formNoticeTextWarning]}>
+            {weekdaySelectionError}
+          </Text>
+        </View>
+      ) : null}
+      {Platform.OS === 'web' ? (
+        <Text style={styles.deviceHint}>{messages.composer.deviceHint}</Text>
+      ) : null}
+    </View>
+  );
+
   return (
     <Modal
       animationType="fade"
@@ -323,23 +445,20 @@ export function AlarmComposerModal({
             testID="alarm-composer-sheet"
             style={[
               styles.sheet,
-              !usesScrollableFallback && styles.sheetFixed,
+              usesScrollableFallback ? styles.sheetCompact : styles.sheetFixed,
             ]}
           >
             <View style={styles.sheetHeader}>
               <View style={styles.sheetTitleCopy}>
                 <Text
                   accessibilityRole="header"
+                  maxFontSizeMultiplier={PINNED_TITLE_MAX_SCALE}
                   ref={titleRef}
                   style={styles.sheetTitle}
                 >
                   {isEdit ? messages.composer.editTitle : messages.composer.title}
                 </Text>
-                <Text style={styles.sheetSubtitle}>
-                  {isEdit
-                    ? messages.composer.editSubtitle
-                    : messages.composer.subtitle}
-                </Text>
+                {scrollsChrome ? null : subtitle}
               </View>
               <GlassSurface
                 fallbackColor="rgba(255, 255, 255, 0.82)"
@@ -361,18 +480,17 @@ export function AlarmComposerModal({
                     pressed && styles.buttonPressed,
                   ]}
                 >
-                  <Text style={styles.closeGlyph}>×</Text>
+                  <Text
+                    maxFontSizeMultiplier={PINNED_TITLE_MAX_SCALE}
+                    style={styles.closeGlyph}
+                  >
+                    ×
+                  </Text>
                 </Pressable>
               </GlassSurface>
             </View>
 
-            <LiquidComposerTabs
-              disabled={isBusy}
-              onChange={selectSection}
-              repeatDisabled={isTimeEditing}
-              style={styles.sectionTabs}
-              value={activeSection}
-            />
+            {scrollsChrome ? null : sectionTabs}
 
             <ScrollView
               bounces={formCanScroll}
@@ -383,13 +501,25 @@ export function AlarmComposerModal({
               keyboardShouldPersistTaps="handled"
               onLayout={(event) => setFormViewportHeight(event.nativeEvent.layout.height)}
               onContentSizeChange={(_, height) => setFormContentHeight(height)}
+              ref={formScrollRef}
               scrollEnabled={formCanScroll}
               showsVerticalScrollIndicator={formCanScroll}
               style={styles.formScroll}
               testID="alarm-composer-scroll"
             >
+              {scrollsChrome ? (
+                <>
+                  {subtitle}
+                  {sectionTabs}
+                </>
+              ) : null}
               {activeSection === 'time' ? (
-                <View style={styles.timePanel}>
+                <View
+                  onLayout={(event) => {
+                    timePanelY.current = event.nativeEvent.layout.y;
+                  }}
+                  style={styles.timePanel}
+                >
                 {isTimeEditing ? (
                   <View style={styles.timeEditor}>
                     <View style={styles.timeInputRow}>
@@ -398,6 +528,7 @@ export function AlarmComposerModal({
                         autoFocus
                         inputMode="numeric"
                         keyboardType="number-pad"
+                        maxFontSizeMultiplier={NUMERAL_MAX_SCALE}
                         maxLength={2}
                         onChangeText={(value) => {
                           const next = sanitizeClockInput(value);
@@ -410,15 +541,24 @@ export function AlarmComposerModal({
                         onSubmitEditing={() => minuteInputRef.current?.focus()}
                         returnKeyType="next"
                         selectTextOnFocus
-                        style={styles.timeInput}
+                        style={[
+                          styles.timeInput,
+                          usesLargeText && styles.timeInputLargeText,
+                        ]}
                         testID="alarm-hour-input"
                         value={draftHour}
                       />
-                      <Text style={styles.timeColon}>:</Text>
+                      <Text
+                        maxFontSizeMultiplier={NUMERAL_MAX_SCALE}
+                        style={styles.timeColon}
+                      >
+                        :
+                      </Text>
                       <TextInput
                         accessibilityLabel={messages.composer.minute}
                         inputMode="numeric"
                         keyboardType="number-pad"
+                        maxFontSizeMultiplier={NUMERAL_MAX_SCALE}
                         maxLength={2}
                         onChangeText={(value) => {
                           setDraftMinute(sanitizeClockInput(value));
@@ -428,7 +568,10 @@ export function AlarmComposerModal({
                         ref={minuteInputRef}
                         returnKeyType="done"
                         selectTextOnFocus
-                        style={styles.timeInput}
+                        style={[
+                          styles.timeInput,
+                          usesLargeText && styles.timeInputLargeText,
+                        ]}
                         testID="alarm-minute-input"
                         value={draftMinute}
                       />
@@ -527,7 +670,12 @@ export function AlarmComposerModal({
                         testID="alarm-time-dial-trigger"
                       >
                         <View style={styles.dialIcon}>
-                          <Text style={styles.dialIconText}>◷</Text>
+                          <Text
+                            maxFontSizeMultiplier={PINNED_TITLE_MAX_SCALE}
+                            style={styles.dialIconText}
+                          >
+                            ◷
+                          </Text>
                         </View>
                         <View style={styles.androidDialCopy}>
                           <Text style={styles.dialPickerLabel}>
@@ -576,7 +724,10 @@ export function AlarmComposerModal({
                           <Text style={styles.selectedTimeLabel}>
                             {messages.composer.selected}
                           </Text>
-                          <Text style={styles.timePreview}>
+                          <Text
+                            maxFontSizeMultiplier={NUMERAL_MAX_SCALE}
+                            style={styles.timePreview}
+                          >
                             {formatAlarmTime(selectedTime)}
                           </Text>
                         </View>
@@ -608,6 +759,7 @@ export function AlarmComposerModal({
                         onRepeatKindChange(kind);
                       }
                     }}
+                    stacked={usesLargeText}
                     value={repeatKind}
                   />
 
@@ -619,7 +771,15 @@ export function AlarmComposerModal({
                       <Text style={styles.weekdayHint}>
                         {messages.composer.weekdayHint}
                       </Text>
-                      <View style={[styles.weekdayRow, { maxWidth: weekdayColumns * 44 + (weekdayColumns - 1) * 4 }]}>
+                      <View
+                        style={[
+                          styles.weekdayRow,
+                          // Large labels size their own buttons and wrap freely.
+                          !usesLargeText && {
+                            maxWidth: weekdayColumns * 44 + (weekdayColumns - 1) * 4,
+                          },
+                        ]}
+                      >
                         {WEEKDAY_VALUES.map((value) => {
                           const selected = customWeekdays.includes(value);
                           return (
@@ -636,6 +796,7 @@ export function AlarmComposerModal({
                               }}
                               style={({ pressed }) => [
                                 styles.weekdayButton,
+                                usesLargeText && styles.weekdayButtonLargeText,
                                 selected && styles.weekdayButtonSelected,
                                 isBusy && styles.weekdayButtonDisabled,
                                 pressed && styles.buttonPressed,
@@ -667,7 +828,12 @@ export function AlarmComposerModal({
 
                   <View style={styles.behaviorNote}>
                     <View style={styles.stepBadge}>
-                      <Text style={styles.stepBadgeText}>100</Text>
+                      <Text
+                        maxFontSizeMultiplier={PINNED_TITLE_MAX_SCALE}
+                        style={styles.stepBadgeText}
+                      >
+                        100
+                      </Text>
                     </View>
                     <View style={styles.behaviorCopy}>
                       <Text style={styles.behaviorTitle}>
@@ -686,67 +852,11 @@ export function AlarmComposerModal({
                   </View>
                 </View>
               )}
+              {scrollsChrome ? statusContent : null}
             </ScrollView>
 
             {!isTimeEditing ? <View style={styles.sheetFooter}>
-              <Text
-                accessibilityLabel={
-                  isEdit
-                    ? messages.composer.editSummarySpoken(summary.text)
-                    : messages.composer.summarySpoken(summary.text)
-                }
-                accessibilityLiveRegion="polite"
-                style={[
-                  styles.summaryText,
-                  summary.isDistant && styles.summaryTextDistant,
-                ]}
-                testID="composer-summary"
-              >
-                {summary.text}
-              </Text>
-              {formNotice ? (
-                <View
-                  accessibilityLiveRegion={
-                    formNotice.tone === 'danger' ? 'assertive' : 'polite'
-                  }
-                  accessibilityRole={
-                    formNotice.tone === 'danger' ? 'alert' : undefined
-                  }
-                  style={[
-                    styles.formNotice,
-                    formNotice.tone === 'warning' && styles.formNoticeWarning,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.formNoticeText,
-                      formNotice.tone === 'warning' &&
-                        styles.formNoticeTextWarning,
-                    ]}
-                  >
-                    {formNotice.text}
-                  </Text>
-                </View>
-              ) : weekdaySelectionError ? (
-                <View
-                  accessibilityLiveRegion="polite"
-                  style={[styles.formNotice, styles.formNoticeWarning]}
-                >
-                  <Text
-                    style={[
-                      styles.formNoticeText,
-                      styles.formNoticeTextWarning,
-                    ]}
-                  >
-                    {weekdaySelectionError}
-                  </Text>
-                </View>
-              ) : null}
-              {Platform.OS === 'web' ? (
-                <Text style={styles.deviceHint}>
-                  {messages.composer.deviceHint}
-                </Text>
-              ) : null}
+              {scrollsChrome ? null : statusContent}
               <GlassSurface
                 fallbackColor={
                   submitEnabled
@@ -785,7 +895,10 @@ export function AlarmComposerModal({
                   {isBusy ? (
                     <ActivityIndicator color="#FFFFFF" />
                   ) : (
-                    <Text style={styles.primaryButtonText}>
+                    <Text
+                      maxFontSizeMultiplier={PINNED_ACTION_MAX_SCALE}
+                      style={styles.primaryButtonText}
+                    >
                       {isEdit ? messages.composer.editSubmit : messages.composer.submit}
                     </Text>
                   )}
@@ -840,6 +953,11 @@ const styles = StyleSheet.create({
   sheetFixed: {
     height: '88%',
   },
+  // A definite height, not only a maximum: the flex form collapses without it.
+  sheetCompact: {
+    height: '100%',
+    maxHeight: '100%',
+  },
   sheetHeader: {
     flexShrink: 0,
     flexDirection: 'row',
@@ -866,6 +984,11 @@ const styles = StyleSheet.create({
     color: UI_COLORS.textMuted,
     fontSize: 12,
   },
+  sheetSubtitleScrolled: {
+    marginTop: 0,
+    marginBottom: 12,
+    paddingHorizontal: 6,
+  },
   closeButtonShell: {
     width: 44,
     height: 44,
@@ -891,6 +1014,14 @@ const styles = StyleSheet.create({
     marginHorizontal: 22,
     marginTop: 12,
   },
+  sectionTabsScrolled: {
+    flexShrink: 0,
+    marginBottom: 14,
+  },
+  statusScrolled: {
+    marginTop: 16,
+    paddingHorizontal: 6,
+  },
   formScroll: {
     flex: 1,
     minHeight: 0,
@@ -898,7 +1029,7 @@ const styles = StyleSheet.create({
   formContent: {
     flexGrow: 1,
     paddingHorizontal: 16,
-    paddingTop: 14,
+    paddingTop: FORM_TOP_PADDING,
     paddingBottom: 12,
   },
   formContentFixed: {
@@ -932,7 +1063,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   timePreviewButton: {
-    flex: 1,
+    flexGrow: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1004,6 +1135,7 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 10,
     paddingHorizontal: 14,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: 'rgba(123, 140, 196, 0.2)',
     borderRadius: 18,
@@ -1059,6 +1191,11 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     textAlign: 'center',
   },
+  timeInputLargeText: {
+    width: 'auto',
+    maxWidth: 124,
+    flex: 1,
+  },
   timeColon: {
     marginTop: -4,
     color: '#3A4664',
@@ -1074,6 +1211,7 @@ const styles = StyleSheet.create({
   },
   timeEditorActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 8,
   },
@@ -1096,10 +1234,11 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   timeConfirmButton: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
+    paddingVertical: 8,
     borderRadius: 14,
   },
   timeConfirmText: {
@@ -1131,6 +1270,14 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(123, 140, 196, 0.26)',
     borderRadius: 22,
     backgroundColor: 'rgba(255, 255, 255, 0.5)',
+  },
+  weekdayButtonLargeText: {
+    width: 'auto',
+    height: 'auto',
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
   weekdayButtonSelected: {
     borderColor: UI_COLORS.accent,
@@ -1259,15 +1406,18 @@ const styles = StyleSheet.create({
     }),
   },
   primaryButton: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 18,
   },
   primaryButtonText: {
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '600',
+    textAlign: 'center',
   },
   buttonPressed: {
     transform: [{ scale: 0.98 }],

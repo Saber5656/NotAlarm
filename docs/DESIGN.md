@@ -325,10 +325,10 @@ repeat rule から先3周期を再計算し、新しい cycle ID と notificatio
   日付は次回アラーム card と同じ `M/D(曜)` 形式とする。通知配送の警告中（11.1）は、オンの各行で予約範囲の代わりに配送できない理由を同じ警告色で表示する。
 - メイン画面は通常文字サイズでは外側を `View` として viewport 内に固定し、ページ全体をスクロールさせない。アラーム一覧だけを独立した `ScrollView` とし、件数が増えた場合もヘッダー、次回アラーム、追加導線、一覧panelの丸い下端をviewport内へ固定する。
 - Dynamic Type の `fontScale > 1.3` では情報欠落を避けるアクセシビリティ例外として外側スクロールを許可し、通常文字サイズでは一覧以外を固定する。
-- 追加フォームはメイン画面の layout tree に挿入せず、背景を blur する `Modal` 上のサブ画面として表示する。タイトル直下の「時刻」「繰り返し」で内容を分け、選択中のglass lensをspring移動させる。通常端末（高さ700pt以上、幅360pt以上、`fontScale <= 1.3`）はsheet高を固定して内部スクロールを無効化し、繰り返しと100歩の説明も1画面内で操作できる。小さい画面・狭い画面・大きい文字では情報欠落を避けるためフォーム本体だけを内部スクロールし、repeat labelは2行まで許可する。
-- 時刻設定の標準操作はnative pickerとする。iOSは「時刻」内の先頭に`display="spinner"`の216pt wheelを常時表示し、選択帯を含めて角丸surface内にclipする。Androidは公式推奨のimperative APIで`display="clock"` dialogを開く。選択時刻と`数字で入力`はpicker後段のsecondary controlとし、表示時刻をタップした場合だけ時・分のnumeric keyboard inputへ切り替える。入力は`0..23` / `0..59`を確定時に検証し、不正値では親のalarm stateを更新しない。編集中はpickerを閉じて追加CTAと「繰り返し」切替を無効化する。`fontScale > 1.3`では横並びcopyを縦積みにする。
+- 追加フォームはメイン画面の layout tree に挿入せず、背景を blur する `Modal` 上のサブ画面として表示する。タイトル直下の「時刻」「繰り返し」で内容を分け、選択中のglass lensをspring移動させる。通常端末（高さ700pt以上、幅360pt以上、`fontScale <= 1.3`）では高さを88%にし、内容が収まる場合はスクロールしない。小さい画面・狭い画面・大きい文字では高さを100%にし、フォームにスクロールできる領域を確保する。高さ600pt未満か `fontScale > 1.3` の場合は説明・タブ・確認欄も一緒にスクロールする。タイトルと閉じるボタンは上端、追加・保存ボタンは下端に残す。
+- 時刻設定の標準操作はnative pickerとする。iOSは「時刻」内の先頭に`display="spinner"`の216pt wheelを常時表示し、選択帯を含めて角丸surface内にclipする。Androidは公式推奨のimperative APIで`display="clock"` dialogを開く。選択時刻と`数字で入力`はpicker後段のsecondary controlとし、表示時刻をタップした場合だけ時・分のnumeric keyboard inputへ切り替える。入力は`0..23` / `0..59`を確定時に検証し、不正値では親のalarm stateを更新しない。数字入力中はダイヤルと追加・保存ボタンを隠して「繰り返し」への切替を無効にし、キーボードに合わせて入力欄を表示する。`fontScale > 1.3`では横並びcopyを縦積みにする。
 - 状態通知はstatus barの下、brand rowより上のabsolute overlay layerへspring表示し、メインlayoutを押し下げない。上端のdrag handleでgestureを示し、閉じるbuttonに加えて、上方向へ32px以上または十分な上向き速度でswipeするとdismissし、未達gestureは元の位置へ戻す。Reduce Motion時は自動springを無効化する。
-- 追加エラーはスクロール領域外の固定footerに表示し、custom曜日未選択のようなdisabled理由は表示中のtabにかかわらず常時示す。dangerはassertive、その他の状態通知はpoliteとしてassistive technologyへ通知する。ただし頻繁なalarm toggleは完全成功時のbannerを出さない。例外による失敗はdanger、アラーム本体を保存できても一部の起床確認通知を予約できなかった場合だけwarningを表示する。追加処理中はtab、picker、repeat、曜日、確定操作をすべて無効化する。
+- 追加エラーと曜日未選択などの理由は確認欄に表示する。確認欄がスクロール領域内にある場合、保存エラーの発生時には末尾へ移動する。dangerはassertive、その他の状態通知はpoliteとしてassistive technologyへ通知する。ただし頻繁なalarm toggleは完全成功時のbannerを出さない。例外による失敗はdanger、アラーム本体を保存できても一部の起床確認通知を予約できなかった場合だけwarningを表示する。追加処理中はtab、picker、repeat、曜日、確定操作をすべて無効化する。
 - iOS 26 以降は `expo-glass-effect` の native Liquid Glass を使う。旧iOSとWebは `expo-blur`、Androidは既存UIの見た目と負荷を維持するため、SDK更新後も半透明 surfaceへfallbackする（`blurMethod="none"`）。Reduce Transparency 有効時はsemantic stateを保った不透明度の高い surface に切り替える。
 - Glassは背景写真と操作面の関係を示す上部summary、追加、通知、時刻編集、選択lens、確定へ限定する。alarm list panelと各alarm cardは読みやすいstandard materialを維持し、大面積の背景全体を一律に透明化しない。
 - 追加フォームの「時刻／繰り返し」とrepeat controlは、それぞれ1つのglass lensを選択肢間でspring移動させ、単なる背景色の切替にしない。native GlassView自体のopacityはanimateせず、wrapperのgeometryを移動する。Reduce Motion時は選択位置を即時更新する。
@@ -507,7 +507,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 
 - 追加ボタン（＋）、設定（⋯）、閉じる（×）など文字の無い操作は `accessibilityLabel` をカタログから設定する。主要な Pressable は `accessibilityRole="button"` で、停止・追加・確認は `disabled` / `busy` を伝える。追加が無効のときは理由（曜日未選択・直前すぎる時刻など）を `accessibilityHint` にも載せる。
 - 警告は色だけに頼らない。一覧の予約状況が警告のとき「⚠」を付け、読み上げは「注意: …」/ "Warning: …" を先頭に付ける。状態通知は既存の記号と live region、オン/オフ・終了は文字で表示する。
-- 追加 sheet は `accessibilityViewIsModal`、見出し（header ロール）を持ち、開いたとき見出しへフォーカスを送る。設定 sheet も modal と header を持つ。フォームは内部スクロールし、追加ボタンはスクロール外のフッターに固定する。最大文字サイズでの操作には監査で指摘された課題が残る（[DEVICE_TEST.md](DEVICE_TEST.md)）。
+- 追加 sheet は `accessibilityViewIsModal`、見出し（header ロール）を持ち、開いたとき見出しへフォーカスを送る。設定 sheet も modal と header を持つ。追加・保存ボタンをスクロール外に置く。数字入力中は入力欄の下にある決定ボタンを使う。検証条件は [DEVICE_TEST.md](DEVICE_TEST.md) を参照。
 - 最大文字サイズ・英語の長い文でも、1行で切り詰めるのは「自動縮小する時刻・見出し」だけ（テストで固定）。警告カードの見出しと操作、歩数の進捗行は折り返す。小さい操作は 44pt 以上。
 - 鳴動時のフォーカスは既存どおり停止ボタンへ移り、ラベルは端末の時刻形式の時刻と鳴動中であることを含む（12時間設定なら「7:00 AM」）。
 
@@ -569,7 +569,7 @@ Expo Go 配布のままでは、アプリを閉じる・画面がロックされ
 | UI-05 | 表示時刻をタップ | keyboard direct inputへ切り替え |
 | UI-06 | 通常端末で追加フォームの「時刻／繰り返し」を切替 | sheetとfooterが動かず、内容領域はスクロールしない |
 | UI-07 | iOS wheelの選択帯 | 216pt wheelを縦に欠けさせず、横方向は角丸surface内に収まる |
-| UI-08 | 高さ700pt未満、幅360pt未満、または`fontScale > 1.3` | フォーム本体だけがスクロールし、全操作へ到達できる |
+| UI-08 | 高さ700pt未満、幅360pt未満、または`fontScale > 1.3` | 閉じる・追加・保存に到達でき、時刻・繰り返し・確認欄を必要に応じてスクロールできる |
 | UI-09 | 02:00 / 06:00 / 12:00 / 18:00 / 21:00のlocal time | phaseとnight / dawn / day / dusk写真weightが期待する状態になる |
 | UI-10 | 23:59:59から00:00:00へ遷移 | night写真weightが不連続に飛ばない |
 | EDT-01 | 有効なアラームを時刻・繰り返し変更 | 新しい3周期を先に予約し、旧 check-in → main の自分の ID だけを確認付きで取り消し、新周期（歩数 0）を保存する。他の definition の ID は不変 |

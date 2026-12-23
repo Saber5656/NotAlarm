@@ -129,6 +129,7 @@ export function LiquidComposerTabs({
             testID={`composer-tab-${option.section}`}
           >
             <Text
+              maxFontSizeMultiplier={2.5}
               style={[styles.label, selected && styles.labelSelected]}
             >
               {option.label}
@@ -191,6 +192,7 @@ const styles = StyleSheet.create({
     color: UI_COLORS.textMuted,
     fontSize: 12,
     fontWeight: '600',
+    textAlign: 'center',
   },
   labelSelected: {
     color: '#2F5EDB',

@@ -17,6 +17,8 @@ import { useReducedMotion } from './useReducedMotion';
 interface LiquidRepeatSelectorProps {
   disabled?: boolean;
   onChange: (kind: RepeatKind) => void;
+  /** One choice per row, for text too large to share a single row. */
+  stacked?: boolean;
   value: RepeatKind;
 }
 
@@ -25,6 +27,7 @@ const KINDS: readonly RepeatKind[] = ['today', 'daily', 'weekdays', 'custom'];
 export function LiquidRepeatSelector({
   disabled = false,
   onChange,
+  stacked = false,
   value,
 }: LiquidRepeatSelectorProps) {
   const reduceMotion = useReducedMotion();
@@ -36,15 +39,19 @@ export function LiquidRepeatSelector({
   );
   const selectedIndex = options.findIndex((option) => option.kind === value);
   const selection = useRef(new Animated.Value(selectedIndex)).current;
-  const [trackWidth, setTrackWidth] = useState(0);
-  const segmentWidth = Math.max((trackWidth - 8) / options.length, 0);
-  const translateX = useMemo(
+  const [trackSize, setTrackSize] = useState({ width: 0, height: 0 });
+  // Length of one choice along the track: its width, or its height if stacked.
+  const segmentLength = Math.max(
+    ((stacked ? trackSize.height : trackSize.width) - 8) / options.length,
+    0,
+  );
+  const lensOffset = useMemo(
     () =>
       selection.interpolate({
         inputRange: options.map((_, index) => index),
-        outputRange: options.map((_, index) => index * segmentWidth),
+        outputRange: options.map((_, index) => index * segmentLength),
       }),
-    [segmentWidth, selection],
+    [segmentLength, selection],
   );
 
   useEffect(() => {
@@ -67,20 +74,34 @@ export function LiquidRepeatSelector({
     <View
       accessibilityLabel={messages.repeat.sectionLabel}
       accessibilityRole="radiogroup"
-      onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
-      style={styles.track}
+      onLayout={(event) => {
+        const { width, height } = event.nativeEvent.layout;
+        setTrackSize({ width, height });
+      }}
+      style={[styles.track, stacked && styles.trackStacked]}
       testID="repeat-selector"
     >
-      {segmentWidth > 0 ? (
+      {segmentLength > 0 ? (
         <Animated.View
+          key={stacked ? 'stacked' : 'row'}
           pointerEvents="none"
-          style={[
-            styles.selectionMotion,
-            {
-              transform: [{ translateX }],
-              width: segmentWidth,
-            },
-          ]}
+          style={
+            stacked
+              ? [
+                  styles.selectionMotionStacked,
+                  {
+                    transform: [{ translateY: lensOffset }],
+                    height: segmentLength,
+                  },
+                ]
+              : [
+                  styles.selectionMotion,
+                  {
+                    transform: [{ translateX: lensOffset }],
+                    width: segmentLength,
+                  },
+                ]
+          }
           testID="repeat-selection-lens"
         >
           <GlassSurface
@@ -105,7 +126,7 @@ export function LiquidRepeatSelector({
             key={option.kind}
             onPress={() => onChange(option.kind)}
             style={({ pressed }) => [
-              styles.segment,
+              stacked ? styles.segmentStacked : styles.segment,
               disabled && styles.segmentDisabled,
               pressed && styles.segmentPressed,
             ]}
@@ -134,10 +155,19 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: '#E9ECF2',
   },
+  trackStacked: {
+    flexDirection: 'column',
+  },
   selectionMotion: {
     position: 'absolute',
     top: 4,
     bottom: 4,
+    left: 4,
+  },
+  selectionMotionStacked: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
     left: 4,
   },
   selectionLens: {
@@ -162,6 +192,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 3,
+    borderRadius: 14,
+  },
+  segmentStacked: {
+    zIndex: 1,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 14,
   },
   segmentPressed: {
