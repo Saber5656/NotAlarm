@@ -10,7 +10,7 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 
 2026-12-24 に UX の確認が完了し、本人の iPhone でのテストに限り `app.alreadyup.devicetest` の Apple Developer 登録と既存の開発用証明書での署名が承認された。正式な Bundle ID と SKU は未決定。審査送信には改めて本人の確認が必要。
 
-1. 署名前の検証には `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。`app.alreadyup.prototype.preview` は Apple に登録しない。署名して本人の iPhone に入れる場合のみ `device-test` を指定する。
+1. 署名前の検証には `preview` を使う。署名なしの Release アーカイブでネイティブのコンパイル、同梱アセット、権限の目的文、プライバシーマニフェストを検査できる。`app.alreadyup.prototype.preview` は Apple に登録しない。実機専用 ID で本人が試す場合は `device-test` を指定する。
 2. 検証用アーカイブと申請資料の準備後に、所有者が修正後の UI と機能を確認し、識別子・SKU を決定する。承認した素材と公開 URL をそろえ、アプリ内からプライバシーポリシーにアクセスできることを確認する。
 3. 所有者の確認後に、登録と本番ビルドへ進む。[Apple の登録手順](https://developer.apple.com/jp/help/app-store-connect/create-an-app-record/add-a-new-app/)に沿い、対象チームと App ID を照合する。承認済みの値で `production` を生成し、署名済みの候補を検証する。価格と課金設定を再確認し、[手動リリース](https://developer.apple.com/jp/help/app-store-connect/manage-your-apps-availability/select-an-app-store-version-release-option/)に設定する。
 4. 同じ候補の実機受け入れ記録を残し、対象バージョンとビルド番号を所有者に提示する。その候補の審査送信について所有者から明示的な承認を得るまで送信しない。審査通過後も公開には別の指示が必要。
@@ -21,14 +21,16 @@ SDK 57 のまま、無料・アプリ内課金なしで、iOS 配布用ビルド
 |---|---|---|
 | 未設定 / `development` | `app.alreadyup.prototype`（現状維持） | Expo Go での開発 |
 | `preview` | `app.alreadyup.prototype.preview` | 内部確認用の分離。ストア配布不可 |
-| `device-test` | iOS は `app.alreadyup.devicetest`。Android の設定値は `preview` と同じ | 本人の iPhone 専用。表示名は AlreadyUp Preview。ストア配布不可 |
+| `device-test` | iOS は `app.alreadyup.devicetest`。Android の設定値は `preview` と同じ | 本人の実機確認用。表示名は AlreadyUp Preview。一般公開には使わない |
 | `production` | 所有者が環境変数で与えた値のみ | 本番候補。入力が不足・不正なら設定読み込み時に失敗する |
 
 未知の `APP_VARIANT` は development へ戻さずエラーにする。
 
 ## iPhone 専用の実機テスト
 
-新しい作業コピーで `npm ci` の後に以下を実行する。生成した iOS プロジェクトはローカルの検証にのみ使う。
+2026-12-24 に、外出先でもインストールや更新ができるよう、本人の iPhone でのテスト方法を TestFlight の内部テストに変更した。日常の Expo Go 開発と本番申請の方針は維持する。
+
+実機専用 ID の候補を作るときは、新しい作業コピーで `npm ci` の後に以下を実行する。
 
 ```sh
 export APP_VARIANT=device-test
@@ -36,7 +38,15 @@ npx expo config --type public
 npx expo prebuild --platform ios
 ```
 
-ビルド時にも同じ環境変数を指定し、Xcode の Release 構成で既存の Apple Development 証明書と対象 iPhone を含む開発用プロファイルを使う。生成後のアプリと同梱の Expo 設定の両方で `app.alreadyup.devicetest` を確認する。署名を検証して対象端末にだけインストールし、[実機の確認手順](DEVICE_TEST.md)に従う。チーム、端末識別子、証明書やプロファイルを Git に保存しない。
+アーカイブ作成時にも同じ環境変数を指定する。生成後のアプリと同梱の Expo 設定の両方で `app.alreadyup.devicetest` を確認する。開発署名した IPA は直接インストール用。TestFlight には以下の手順で配布署名する。チーム、端末識別子、署名用のファイルや配布物を Git に保存しない。
+
+### TestFlight で本人だけに配布する
+
+1. 初回は Apple のチームと既存アプリを確認する。所有者が App Store Connect の登録先、Bundle ID、SKU を確定するまで、新規登録やアップロードは行わない。[Apple の仕様](https://developer.apple.com/help/app-store-connect/reference/app-information/app-information/)では、SKU は登録後、Bundle ID は初回アップロード後に変更できない。実機専用 ID を正式版の登録に流用しない。本番用 ID でのテストは所有者がその用途を明示的に承認した場合に限り、承認済みの値で `production` を別途生成する。
+2. Xcode の Release アーカイブから **TestFlight Internal Only** を選ぶ。`xcodebuild -exportArchive` を使う場合は `method=app-store-connect` と真偽値 `testFlightInternalTestingOnly=true` を指定する。ローカル検証時は `destination=export` で書き出し、署名、プロファイル、内部限定の設定、バージョンとビルド番号を確認する。次の更新時には同じバージョンで使用済みのビルド番号を再利用しない。
+3. 対象アプリの TestFlight で全内部グループのメンバーと自動配布設定を確認する。本人以外に届く可能性がある場合はアップロードせず、ほかのグループの設定にも手を加えない。登録先が一致したら、同じ内部限定設定で `destination=upload` を使い、App Store Connect で処理結果を確認する。通信が途切れた場合も、再送前にビルド番号と受信状況を照合する。
+4. [内部テスターの追加手順](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)に従い、本人だけの内部グループにのみ対象ビルドを割り当て、配布先を再確認する。外部テスト、公開リンク、審査送信、一般公開は行わない。内部限定のビルドは本番提出には使えない。
+5. 配布可能になったら [実機の確認手順](DEVICE_TEST.md) を本人に案内する。配布処理の成功と、iPhone 上の起動・操作の結果を個別に記録する。
 
 ## production の必須入力（`.env.example` 参照、Git には空欄のみ）
 
